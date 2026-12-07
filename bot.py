@@ -579,7 +579,7 @@ async def slash_jeux(interaction: discord.Interaction):
             "⚔️ `/duel` — Pierre-Feuille-Machette contre un autre joueur\n\n"
             "**⚽ Spécial foot**\n"
             "🔤 `/echelle` — Passe d'un joueur à un autre en changeant une lettre à la fois\n"
-            "🔢 `/chiffres` — Le compte est bon : atteins le record d'un joueur\n"
+            "🔢 `/chiffres` — Le compte est bon : devine le record d'un joueur\n"
             "🔠 `/lettres` — Le mot le plus long avec 10 lettres tirées au sort\n"
             "🎩 `/pendu_foot` — Pendu : joueurs, clubs, stades, termes de foot\n"
             "❓ `/qui_suis_je` — Devine le joueur grâce aux indices"
@@ -1214,7 +1214,7 @@ async def slash_duel(interaction: discord.Interaction, adversaire: discord.Membe
 # ----------------------------------------------------------
 # /echelle          : passer d'un joueur (ou d'un mot) à un autre en changeant UNE lettre à la fois
 # /echelle_preparer : (orga) Gemini prépare et VÉRIFIE des échelles entre noms de joueurs
-# /chiffres         : le compte est bon, avec un RECORD de joueur comme nombre à atteindre
+# /chiffres         : le compte est bon, avec un RECORD de joueur à deviner (le nombre est caché)
 # /lettres          : le mot le plus long avec 10 lettres tirées au sort (mots validés par Gemini)
 # /pendu_foot       : pendu avec des mots du monde du foot
 # /qui_suis_je      : deviner un joueur grâce à des indices de plus en plus faciles
@@ -1767,7 +1767,7 @@ async def slash_echelle(
 # ------------------------------------------
 # 🔢 LE COMPTE EST BON : LES RECORDS DES JOUEURS
 # ------------------------------------------
-# Le nombre à atteindre est un record de joueur. ⚠️ Vérifie/complète ces chiffres si tu veux : (libellé, valeur)
+# Le nombre à atteindre est un record de joueur : il est CACHÉ, les joueurs doivent le deviner (on ne donne que le libellé). ⚠️ Vérifie/complète ces chiffres si tu veux : (libellé, valeur)
 CHIFFRES_RECORDS = [
     ("le nombre de matchs de Xavi avec le FC Barcelone", 767),
     ("le nombre de matchs de Lionel Messi avec le FC Barcelone", 778),
@@ -1792,6 +1792,7 @@ CHIFFRES_RECORDS = [
 ]
 CHIFFRES_PETITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 2
 CHIFFRES_GRANDS = [25, 50, 75, 100]
+CHIFFRES_ESSAIS_MAX = 3   # essais par joueur et par manche (le nombre à trouver est caché : pas de tirage au hasard à l'infini)
 
 
 def chiffres_atteignables(plaques) -> set:
@@ -1952,8 +1953,13 @@ class ChiffresModal(discord.ui.Modal):
         except CalculErreur as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
-        ecart = abs(resultat - vue.cible)
         uid = interaction.user.id
+        if vue.nb_essais.get(uid, 0) >= CHIFFRES_ESSAIS_MAX:
+            await interaction.response.send_message(f"⛔ Tu as utilisé tes **{CHIFFRES_ESSAIS_MAX} essais** pour cette manche.", ephemeral=True)
+            return
+        vue.nb_essais[uid] = vue.nb_essais.get(uid, 0) + 1
+        reste = CHIFFRES_ESSAIS_MAX - vue.nb_essais[uid]
+        ecart = abs(resultat - vue.cible)
         maintenant = asyncio.get_running_loop().time() - vue.debut
         meilleur = vue.essais.get(uid)
         if meilleur is None or ecart < meilleur[0]:
@@ -1969,7 +1975,8 @@ class ChiffresModal(discord.ui.Modal):
             await interaction.response.send_message("⌛ Quelqu'un a trouvé juste avant toi !", ephemeral=True)
             return
         await interaction.response.send_message(
-            f"🧮 Ton calcul donne **{resultat}** (à **{ecart}** du but). Tu peux réessayer, seul ton meilleur essai compte.",
+            f"🧮 Ton calcul donne **{resultat}**… mais ce n'est pas le bon nombre ! "
+            + (f"Il te reste **{reste} essai(s)**." if reste else "C'était ton **dernier essai**."),
             ephemeral=True
         )
 
@@ -1979,6 +1986,7 @@ class ChiffresView(View):
         super().__init__(timeout=None)
         self.plaques, self.cible = list(plaques), cible
         self.essais = {}
+        self.nb_essais = {}
         self.gagnant = None
         self.temps_gagnant = None
         self.fini = False
@@ -1993,15 +2001,15 @@ class ChiffresView(View):
         await interaction.response.send_modal(ChiffresModal(self))
 
 
-@bot.tree.command(name="chiffres", description="🔢 Le compte est bon : atteins le record d'un joueur avec 6 nombres !")
+@bot.tree.command(name="chiffres", description="🔢 Le compte est bon : devine le record d'un joueur et trouve-le avec 6 nombres !")
 @app_commands.describe(
     manches="Nombre de manches (défaut : 3)",
-    temps="Secondes par manche (défaut : 90)"
+    temps="Secondes par manche (défaut : 120)"
 )
 async def slash_chiffres(
     interaction: discord.Interaction,
     manches: app_commands.Range[int, 1, 8] = 3,
-    temps: app_commands.Range[int, 30, 600] = 90
+    temps: app_commands.Range[int, 30, 600] = 120
 ):
     if not await reserver_salon(interaction):
         return
@@ -2011,10 +2019,11 @@ async def slash_chiffres(
     restants = list(CHIFFRES_RECORDS)
     await interaction.response.send_message(
         f"🔢 **LE COMPTE EST BON — SPÉCIAL FOOT** — {manches} manche(s), {temps}s chacune.\n"
-        "Le nombre à atteindre est un **record de joueur** (je te dirai lequel à la fin 😉).\n"
-        "Utilise les 6 nombres (chacun **une seule fois** au maximum) avec **+ − × ÷** et des parenthèses. "
+        "Je te donne un **record de joueur**, mais **pas le nombre** : à toi de le deviner, puis de le former avec les 6 nombres "
+        "(chacun **une seule fois** au maximum) grâce à **+ − × ÷** et des parenthèses. "
         "Les résultats intermédiaires doivent rester **entiers et positifs**.\n"
-        "🏆 Compte exact = **10 pts** · sinon le plus proche : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."
+        f"⚠️ **{CHIFFRES_ESSAIS_MAX} essais** par manche et par joueur : je te dirai seulement si c'est le bon nombre.\n"
+        "🏆 Bon nombre = **10 pts** (le premier). Si personne ne trouve, le calcul le plus proche gagne : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."
     )
 
     try:
@@ -2030,7 +2039,8 @@ async def slash_chiffres(
             view = ChiffresView(plaques, cible)
             msg = await channel.send(embed=discord.Embed(
                 title=f"🔢 Manche {numero}/{manches}",
-                description=(f"🎯 Nombre à atteindre : **{cible}**\n\n"
+                description=(f"❓ **Quel est {libelle} ?**\n"
+                             "*Devine le nombre, puis forme-le avec tes 6 nombres.*\n\n"
                              f"🔢 Tes nombres : {'  '.join(f'**{p}**' for p in plaques)}\n\n"
                              f"⏳ **{temps} secondes**"),
                 color=discord.Color.dark_blue()
@@ -2066,7 +2076,7 @@ async def slash_chiffres(
                 lignes.append("⌛ Personne n'a proposé de calcul.")
 
             solution = await asyncio.to_thread(chiffres_solution, plaques, cible)
-            lignes.append(f"\n🎯 **{cible}** = {libelle} !")
+            lignes.append(f"\n🎯 La réponse était **{cible}** : {libelle} !")
             if solution:
                 lignes.append(f"💡 Une solution : `{solution} = {cible}`")
             await channel.send(embed=discord.Embed(
