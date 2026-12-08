@@ -3718,11 +3718,12 @@ SQT_PAIRES = [(0, 0, 1, 0, "haut"), (1, 1, 3, 1, "droite"), (2, 2, 3, 2, "bas"),
 SQT_MARQUES = ["⬆️", "➡️", "⬇️", "⬅️"]
 SQT_ETIQUETTES = "ABCDE"
 
-try:                                                  # rendu en image si Pillow est installé, sinon rendu texte
+try:                                                  # rendu en image si Pillow est installé (requirements.txt), sinon rendu texte
     from PIL import Image, ImageDraw, ImageFont
     SQT_PIL = True
 except ImportError:
     SQT_PIL = False
+    print("❌ Pillow n'est pas installé : ajoute « Pillow » dans requirements.txt (Squaretwist utilise le rendu texte en attendant).")
 
 SQT_EXTRA = """
 Chaussure, Gazon, Sueur, Victoire, Larmes, Fête, Klaxon, Drapeau, Foule, Rêve, Espoir, Pression, Bagarre, Boue, Neige, Pluie,
@@ -4628,6 +4629,13 @@ async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role
             SQT_ANNONCE.format(pings=" ".join(m.mention for m in joueurs)) + "\n\n" + p.texte_indices(), view=SqtIndicesView())
         p.indices_id = p.msg_indices.id
         p.sauver()
+        if not SQT_PIL:
+            try:
+                await interaction.followup.send(
+                    "⚠️ **Pillow n'est pas installé** sur le bot : Squaretwist s'affiche en texte (moche) au lieu de l'image. "
+                    "Ajoute `Pillow` dans le `requirements.txt` du bot puis redémarre-le.", ephemeral=True)
+            except discord.HTTPException:
+                pass
     finally:
         if not lance:
             parties_en_cours.discard(channel.id)
