@@ -617,7 +617,8 @@ JEUX_REGLES = {
         "Je te donne un **record de joueur** (ex. « le nombre de matchs de Xavi au Barça ») **sans le nombre** : devine-le !\n"
         "• Tu as **6 nombres** : forme ta réponse avec **+ − × ÷** et des parenthèses, chaque nombre **une seule fois au maximum**, résultats intermédiaires **entiers et positifs**.\n"
         "• Écris ton calcul **directement dans le salon**, par exemple `(100+25)*6-8`. **Une seule réponse par personne** : ton premier calcul valide est définitif et je supprime ton message.\n"
-        "• Bon nombre : **10 pts** pour le premier. Sinon le plus proche : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."),
+        "• Bon nombre : **10 pts** pour le premier. Sinon **le calcul le plus proche gagne**, même s'il est loin : **7 pts** (à 5 près) ou **5 pts**.\n"
+        "• À la fin de chaque manche, je montre **la réponse et les calculs de tous**, puis un bouton **Manche suivante** (lanceur ou orga) lance la suite."),
     "lettres": ("🔠 Des lettres (foot)",
         "Je tire **10 lettres** : trouve le **mot le plus long** avec.\n"
         "• Chaque lettre ne sert qu'autant de fois qu'elle est tirée. Envoie ton mot avec le bouton.\n"
@@ -1889,27 +1890,211 @@ async def slash_echelle(
 # ------------------------------------------
 # Le nombre à atteindre est un record de joueur : il est CACHÉ, les joueurs doivent le deviner (on ne donne que le libellé). ⚠️ Vérifie/complète ces chiffres si tu veux : (libellé, valeur)
 CHIFFRES_RECORDS = [
+    # --- Barça / Real ---
     ("le nombre de matchs de Xavi avec le FC Barcelone", 767),
     ("le nombre de matchs de Lionel Messi avec le FC Barcelone", 778),
     ("le nombre de buts de Lionel Messi avec le FC Barcelone", 672),
     ("le nombre de matchs d'Andrés Iniesta avec le FC Barcelone", 674),
     ("le nombre de matchs de Sergio Busquets avec le FC Barcelone", 722),
+    ("le nombre de matchs de Carles Puyol avec le FC Barcelone", 593),
+    ("le nombre de matchs de Víctor Valdés avec le FC Barcelone", 535),
+    ("le nombre de buts de Lionel Messi en Liga", 474),
+    ("le nombre de matchs de Lionel Messi en Liga", 520),
+    ("le nombre de matchs de Xavi en Liga", 505),
     ("le nombre de matchs d'Iker Casillas avec le Real Madrid", 725),
     ("le nombre de matchs de Raúl avec le Real Madrid", 741),
     ("le nombre de buts de Raúl avec le Real Madrid", 323),
     ("le nombre de buts de Karim Benzema avec le Real Madrid", 354),
     ("le nombre de buts de Cristiano Ronaldo avec le Real Madrid", 450),
+    ("le nombre de matchs de Cristiano Ronaldo avec le Real Madrid", 438),
+    ("le nombre de matchs de Sergio Ramos avec le Real Madrid", 671),
+    ("le nombre de matchs de Marcelo avec le Real Madrid", 546),
+    ("le nombre de matchs de Roberto Carlos avec le Real Madrid", 527),
+    ("le nombre de buts de Cristiano Ronaldo en Liga", 311),
+    ("le nombre de buts de Raúl en Liga", 228),
+    ("le nombre de buts de Telmo Zarra en Liga", 251),
+    ("le nombre de buts de Hugo Sánchez en Liga", 234),
+    ("le nombre de matchs d'Andoni Zubizarreta en Liga", 622),
+    # --- Ligue des champions ---
     ("le nombre de buts de Cristiano Ronaldo en Ligue des champions", 140),
     ("le nombre de buts de Lionel Messi en Ligue des champions", 129),
+    ("le nombre de buts de Raúl en Ligue des champions", 71),
+    ("le nombre de buts de Karim Benzema en Ligue des champions", 90),
+    ("le nombre de matchs de Cristiano Ronaldo en Ligue des champions", 183),
+    ("le nombre de matchs d'Iker Casillas en Ligue des champions", 177),
+    ("le nombre de matchs de Xavi en Ligue des champions", 151),
+    ("le nombre de matchs de Ryan Giggs en Ligue des champions", 151),
+    # --- Italie ---
     ("le nombre de matchs de Francesco Totti avec l'AS Roma", 786),
     ("le nombre de buts de Francesco Totti avec l'AS Roma", 307),
+    ("le nombre de buts de Francesco Totti en Serie A", 250),
+    ("le nombre de matchs de Francesco Totti en Serie A", 619),
     ("le nombre de matchs de Paolo Maldini avec l'AC Milan", 902),
+    ("le nombre de matchs de Paolo Maldini en Serie A", 647),
+    ("le nombre de matchs de Franco Baresi avec l'AC Milan", 719),
+    ("le nombre de matchs de Javier Zanetti avec l'Inter", 858),
+    ("le nombre de matchs de Javier Zanetti en Serie A", 615),
+    ("le nombre de matchs d'Alessandro Del Piero avec la Juventus", 705),
+    ("le nombre de buts d'Alessandro Del Piero avec la Juventus", 290),
+    ("le nombre de matchs de Gianluigi Buffon avec la Juventus", 685),
+    ("le nombre de matchs de Gianluigi Buffon en Serie A", 657),
+    ("le nombre de buts de Silvio Piola en Serie A", 274),
+    ("le nombre de buts de Gunnar Nordahl en Serie A", 225),
+    # --- Angleterre ---
     ("le nombre de matchs de Ryan Giggs avec Manchester United", 963),
     ("le nombre de buts de Wayne Rooney avec Manchester United", 253),
+    ("le nombre de matchs de Bobby Charlton avec Manchester United", 758),
+    ("le nombre de buts de Bobby Charlton avec Manchester United", 249),
+    ("le nombre de matchs de Paul Scholes avec Manchester United", 718),
+    ("le nombre de matchs de Gary Neville avec Manchester United", 602),
     ("le nombre de buts de Thierry Henry avec Arsenal", 228),
+    ("le nombre de matchs de Thierry Henry avec Arsenal", 377),
+    ("le nombre de matchs de Steven Gerrard avec Liverpool", 710),
+    ("le nombre de buts de Steven Gerrard avec Liverpool", 186),
+    ("le nombre de matchs de Jamie Carragher avec Liverpool", 737),
+    ("le nombre de buts d'Ian Rush avec Liverpool", 346),
+    ("le nombre de matchs de Frank Lampard avec Chelsea", 648),
+    ("le nombre de buts de Frank Lampard avec Chelsea", 211),
+    ("le nombre de matchs de John Terry avec Chelsea", 717),
+    ("le nombre de matchs de Petr Čech avec Chelsea", 494),
+    ("le nombre de buts de Didier Drogba avec Chelsea", 164),
+    ("le nombre de buts de Sergio Agüero avec Manchester City", 260),
+    ("le nombre de buts de Harry Kane avec Tottenham", 280),
+    ("le nombre de matchs de Harry Kane avec Tottenham", 435),
     ("le nombre de buts d'Alan Shearer en Premier League", 260),
+    ("le nombre de matchs d'Alan Shearer en Premier League", 441),
+    ("le nombre de buts de Wayne Rooney en Premier League", 208),
+    ("le nombre de buts d'Andy Cole en Premier League", 187),
+    ("le nombre de buts de Frank Lampard en Premier League", 177),
+    ("le nombre de buts de Thierry Henry en Premier League", 175),
+    ("le nombre de buts de Sergio Agüero en Premier League", 184),
+    ("le nombre de buts de Harry Kane en Premier League", 213),
+    ("le nombre de matchs de Gareth Barry en Premier League", 653),
+    ("le nombre de matchs de Ryan Giggs en Premier League", 632),
+    ("le nombre de matchs de Frank Lampard en Premier League", 609),
+    ("le nombre de matchs de David James en Premier League", 572),
+    # --- Allemagne ---
     ("le nombre de buts de Gerd Müller en Bundesliga", 365),
+    ("le nombre de buts de Gerd Müller avec le Bayern Munich", 566),
+    ("le nombre de buts de Robert Lewandowski en Bundesliga", 312),
+    ("le nombre de buts de Klaus Fischer en Bundesliga", 268),
+    ("le nombre de buts de Jupp Heynckes en Bundesliga", 220),
+    ("le nombre de matchs de Karl-Heinz Körbel en Bundesliga", 602),
+    ("le nombre de matchs de Manfred Kaltz en Bundesliga", 581),
+    # --- France ---
+    ("le nombre de buts de Delio Onnis en Ligue 1", 299),
+    ("le nombre de buts de Bernard Lacombe en Ligue 1", 255),
+    ("le nombre de matchs de Mickaël Landreau en Ligue 1", 618),
+    ("le nombre de buts d'Edinson Cavani avec le PSG", 200),
+    ("le nombre de buts de Zlatan Ibrahimović avec le PSG", 156),
+    ("le nombre de buts de Kylian Mbappé avec le PSG", 256),
+    ("le nombre de buts de Pauleta avec le PSG", 109),
+    ("le nombre de sélections de Lilian Thuram avec l'équipe de France", 142),
+    ("le nombre de sélections d'Hugo Lloris avec l'équipe de France", 145),
+    # --- Sélections / Coupe du monde ---
+    ("le nombre de sélections de Sergio Ramos avec l'Espagne", 180),
+    ("le nombre de sélections d'Iker Casillas avec l'Espagne", 167),
+    ("le nombre de sélections de Xavi avec l'Espagne", 133),
+    ("le nombre de sélections de Peter Shilton avec l'Angleterre", 125),
+    ("le nombre de sélections de Gianluigi Buffon avec l'Italie", 176),
+    ("le nombre de sélections de Paolo Maldini avec l'Italie", 126),
+    ("le nombre de sélections de Fabio Cannavaro avec l'Italie", 136),
+    ("le nombre de sélections de Lothar Matthäus avec l'Allemagne", 150),
+    ("le nombre de sélections de Bastian Schweinsteiger avec l'Allemagne", 121),
+    ("le nombre de sélections de Cafu avec le Brésil", 142),
+    ("le nombre de buts de Miroslav Klose avec l'Allemagne", 71),
+    ("le nombre de buts de Pelé avec le Brésil", 77),
+    ("le nombre de buts de Neymar avec le Brésil", 79),
+    ("le nombre de buts d'Ali Daei avec l'Iran", 108),
+    ("le nombre de buts marqués pendant la Coupe du monde 2022", 172),
+    ("le nombre de buts marqués pendant la Coupe du monde 2014", 171),
+    ("le nombre de buts marqués pendant la Coupe du monde 1998", 171),
+    # --- Saisons de légende ---
+    ("le nombre de points de Manchester City en Premier League 2017-2018", 100),
+    ("le nombre de points de Liverpool en Premier League 2018-2019", 99),
+    ("le nombre de points de la Juventus en Serie A 2013-2014", 102),
+    ("le nombre de points du Real Madrid en Liga 2011-2012", 100),
+    ("le nombre de buts du Real Madrid en Liga 2011-2012", 121),
+    ("le nombre de points du FC Barcelone en Liga 2012-2013", 100),
+    ("le nombre de buts de Lionel Messi toutes compétitions en 2011-2012", 73),
+    ("le nombre de buts de Lionel Messi en Liga en 2011-2012", 50),
+    ("le nombre de buts de Cristiano Ronaldo toutes compétitions en 2014-2015", 61),
+    ("le nombre de buts de Dixie Dean en championnat d'Angleterre en 1927-1928", 60),
+    ("le nombre de buts de Robert Lewandowski en Bundesliga en 2020-2021", 41),
+    ("le nombre de buts de Gerd Müller en Bundesliga en 1971-1972", 40),
+    ("le nombre de buts d'Erling Haaland en Premier League en 2022-2023", 36),
+    ("le nombre de buts de Mohamed Salah en Premier League en 2017-2018", 32),
+    ("le nombre de buts de Pelé avec Santos", 643),
 ]
+CHIFFRES_FICHIER = os.path.join(DOSSIER_BOT, "chiffres_records.json")      # records générés par Gemini + historique des questions posées
+_chif = _json_lire(CHIFFRES_FICHIER, {})
+CHIFFRES_GEMINI = [tuple(r) for r in _chif.get("gemini", []) if isinstance(r, list) and len(r) == 2]
+CHIFFRES_VUS = set(_chif.get("vus", []))              # libellés déjà posés (on n'y revient pas avant d'avoir tout épuisé)
+CHIFFRES_THEMES = [
+    "la Premier League et le football anglais", "la Liga et le football espagnol", "la Serie A et le football italien",
+    "la Bundesliga et le football allemand", "la Ligue 1 et le football français", "la Ligue des champions et la Ligue Europa",
+    "la Coupe du monde (joueurs, saisons, éditions)", "l'Euro et la Copa América", "le football portugais, néerlandais et belge",
+    "le football sud-américain (Brésil, Argentine, Uruguay...)", "les records de saison (points, buts, victoires) de grands clubs",
+    "les sélections (nombre de caps) de légendes d'équipes nationales", "les gardiens et défenseurs de légende (nombre de matchs)",
+]
+
+
+def chiffres_sauver():
+    _json_ecrire(CHIFFRES_FICHIER, {"gemini": [list(r) for r in CHIFFRES_GEMINI], "vus": sorted(CHIFFRES_VUS)})
+
+
+def chiffres_pool():
+    """Toutes les questions connues (base + Gemini), sans doublon de libellé."""
+    vu, pool = set(), []
+    for r in list(CHIFFRES_RECORDS) + list(CHIFFRES_GEMINI):
+        if r[0].lower() not in vu:
+            vu.add(r[0].lower()); pool.append(r)
+    return pool
+
+
+def chiffres_non_vus():
+    """Questions pas encore posées ; quand tout est épuisé, on remet l'historique à zéro."""
+    pool = chiffres_pool()
+    frais = [r for r in pool if r[0] not in CHIFFRES_VUS]
+    if not frais:
+        CHIFFRES_VUS.clear(); chiffres_sauver()
+        frais = pool
+    return frais
+
+
+async def chiffres_enrichir(nb=25):
+    """Demande à Gemini de nouveaux records (thème tiré au hasard) et les garde en mémoire. Renvoie le nombre ajouté."""
+    if not GEMINI_API_KEY:
+        return 0
+    theme = random.choice(CHIFFRES_THEMES)
+    deja = random.sample([r[0] for r in chiffres_pool()], min(40, len(chiffres_pool())))
+    prompt = (
+        f"Tu prépares un quiz de football en français. Donne-moi {nb} questions chiffrées sur le thème : {theme}.\n"
+        "Chaque question est un record ou une statistique de carrière/saison/compétition TERMINÉE, dont la valeur est CERTAINE et "
+        "unanimement connue (aucun joueur encore en activité, aucun chiffre approximatif ou discuté). "
+        "La valeur est un entier entre 30 et 1500. Varie les joueurs, clubs, pays et époques ; mélange célébrités et profils moins connus.\n"
+        "Format du libellé : « le nombre de buts de X avec Y » / « le nombre de matchs de X en Z » / « le nombre de sélections de X avec W » etc., "
+        "sans point d'interrogation, qui complète « Quel est ... ? ».\n"
+        "Évite ces questions déjà utilisées : " + " | ".join(deja) + "\n"
+        'Réponds uniquement en JSON : [{"q": "le nombre de ...", "v": 123}, ...]'
+    )
+    try:
+        data = await gemini_json(prompt, temperature=0.9)
+    except Exception as e:
+        print(f"⚠️ Gemini (chiffres) : {e}")
+        return 0
+    connus = {r[0].lower() for r in chiffres_pool()}
+    ajoutes = 0
+    for it in data if isinstance(data, list) else []:
+        try:
+            q, v = str(it["q"]).strip().rstrip("?").strip(), int(it["v"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 15 <= len(q) <= 130 and 30 <= v <= 1500 and q.lower() not in connus:
+            CHIFFRES_GEMINI.append((q, v)); connus.add(q.lower()); ajoutes += 1
+    if ajoutes:
+        chiffres_sauver()
+    return ajoutes
 CHIFFRES_PETITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 2
 CHIFFRES_GRANDS = [25, 50, 75, 100]
 
@@ -2057,6 +2242,22 @@ def chiffres_ressemble_a_un_calcul(texte: str) -> bool:
     return bool(re.fullmatch(r"[0-9+\-*/×÷x:()−–]+", t)) and any(c.isdigit() for c in t) and any(c in "+-*/×÷x:−–" for c in t)
 
 
+class ChiffresSuivantView(View):
+    """Bouton « Manche suivante » : le lanceur (ou un orga) décide quand on passe à la suite."""
+    def __init__(self, lanceur_id):
+        super().__init__(timeout=None)
+        self.lanceur_id = lanceur_id
+        self.event = asyncio.Event()
+
+    @discord.ui.button(label="Manche suivante", emoji="➡️", style=discord.ButtonStyle.success)
+    async def bouton_suivant(self, interaction: discord.Interaction, button):
+        if interaction.user.id != self.lanceur_id and not is_staff(interaction.user):
+            await interaction.response.send_message("⛔ Seul celui qui a lancé la partie (ou un orga) peut passer à la suivante.", ephemeral=True)
+            return
+        self.event.set()
+        await interaction.response.edit_message(view=None)
+
+
 @bot.tree.command(name="chiffres", description="🔢 Le compte est bon : devine le record d'un joueur et trouve-le avec 6 nombres !")
 @app_commands.describe(
     manches="Nombre de manches (défaut : 3)",
@@ -2072,7 +2273,12 @@ async def slash_chiffres(
 
     channel = interaction.channel
     scores = {}
-    restants = list(CHIFFRES_RECORDS)
+    # peu de questions fraîches ? on en demande de nouvelles à Gemini avant de commencer
+    if len(chiffres_non_vus()) < 40 or random.random() < 0.3:
+        try:
+            await asyncio.wait_for(chiffres_enrichir(), timeout=75)
+        except Exception:
+            pass
     await interaction.response.send_message(
         f"🔢 **LE COMPTE EST BON — SPÉCIAL FOOT** — {manches} manche(s), {temps}s chacune.\n"
         "Je te donne un **record de joueur**, mais **pas le nombre** : à toi de le deviner, puis de le former avec les 6 nombres "
@@ -2080,18 +2286,19 @@ async def slash_chiffres(
         "Les résultats intermédiaires doivent rester **entiers et positifs**.\n"
         "✍️ **Écris ton calcul directement dans le salon**, par exemple `(100+25)*6-8`. "
         "⚠️ **Une seule réponse par personne** : ton premier calcul valide est définitif, et je supprime ton message pour que personne ne copie.\n"
-        "🏆 Bon nombre = **10 pts** (le premier). Si personne ne le trouve, le calcul le plus proche gagne : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."
+        "🏆 Bon nombre = **10 pts** (le premier). Si personne ne le trouve, **le calcul le plus proche gagne** : **7 pts** (à 5 près) ou **5 pts** (même s'il est loin de la réponse). "
+        "À la fin de chaque manche, je montre **les calculs de tous**."
     )
 
     avertissement_envoye = False
     try:
         for numero in range(1, manches + 1):
-            tirage = await asyncio.to_thread(chiffres_tirage, restants)
+            tirage = await asyncio.to_thread(chiffres_tirage, chiffres_non_vus())
             if not tirage:
                 await channel.send("😕 Je n'ai pas réussi à préparer une manche. Réessaie.")
                 break
             plaques, record = tirage
-            restants = [r for r in restants if r != record] or list(CHIFFRES_RECORDS)
+            CHIFFRES_VUS.add(record[0]); chiffres_sauver()
             libelle, cible = record
 
             await channel.send(embed=discord.Embed(
@@ -2106,7 +2313,7 @@ async def slash_chiffres(
             loop = asyncio.get_running_loop()
             debut = loop.time()
             fin = debut + temps
-            reponses = {}          # user_id -> (écart, secondes)
+            reponses = {}          # user_id -> (écart, secondes, calcul, résultat)
             gagnant = None
 
             def check(m):
@@ -2151,7 +2358,8 @@ async def slash_chiffres(
                     continue
 
                 maintenant = loop.time() - debut
-                reponses[uid] = (abs(resultat - cible), maintenant)
+                expression = m.content.strip().replace("`", "'")[:60]
+                reponses[uid] = (abs(resultat - cible), maintenant, expression, resultat)
                 if not supprime:
                     try:
                         await m.add_reaction("🔒")
@@ -2167,30 +2375,42 @@ async def slash_chiffres(
                 scores[gagnant.id] = scores.get(gagnant.id, 0) + 10
                 lignes.append(f"✅ {gagnant.mention} trouve le bon nombre en **{int(reponses[gagnant.id][1])} s** ! **+10 pts**")
             elif reponses:
-                meilleur = min(e for e, _ in reponses.values())
-                if meilleur <= 10:
-                    pts = 7 if meilleur <= 5 else 5
-                    for uid, (ecart, _) in reponses.items():
-                        if ecart == meilleur:
-                            scores[uid] = scores.get(uid, 0) + pts
-                            lignes.append(f"🥈 <@{uid}> est le plus proche (à **{ecart}**) : **+{pts} pts**")
-                else:
-                    lignes.append(f"😕 Personne n'est passé à moins de 10 (meilleur écart : {meilleur}).")
+                meilleur = min(r[0] for r in reponses.values())
+                pts = 7 if meilleur <= 5 else 5                       # le plus proche gagne, même s'il est loin
+                for uid, r in reponses.items():
+                    if r[0] == meilleur:
+                        scores[uid] = scores.get(uid, 0) + pts
+                        lignes.append(f"🥈 <@{uid}> est le plus proche (à **{r[0]}**) : **+{pts} pts**")
             else:
                 lignes.append("⌛ Personne n'a envoyé de calcul.")
-            if reponses:
-                lignes.append(f"👥 {len(reponses)} réponse(s) enregistrée(s).")
 
             solution = await asyncio.to_thread(chiffres_solution, plaques, cible)
             lignes.append(f"\n🎯 La réponse était **{cible}** : {libelle} !")
             if solution:
                 lignes.append(f"💡 Une solution : `{solution} = {cible}`")
+            if reponses:
+                lignes.append("\n**📋 Les réponses de tous :**")
+                for uid, (ecart, sec, expression, resultat) in sorted(reponses.items(), key=lambda x: (x[1][0], x[1][1])):
+                    marque = "🎯" if ecart == 0 else "▫️"
+                    lignes.append(f"{marque} <@{uid}> : `{expression}` = **{resultat}** (écart **{ecart}**)")
+            texte = "\n".join(lignes)
+            if len(texte) > 4000:
+                texte = texte[:3990] + "…"
             await channel.send(embed=discord.Embed(
-                title="🧮 Résultat de la manche",
-                description="\n".join(lignes),
+                title=f"🧮 Résultat de la manche {numero}/{manches}",
+                description=texte,
                 color=discord.Color.green() if gagnant else discord.Color.orange()
             ))
-            await asyncio.sleep(3)
+            if numero < manches:                                      # bouton pour passer à la manche suivante
+                vue = ChiffresSuivantView(interaction.user.id)
+                msg_suivant = await channel.send("➡️ Quand tout le monde a vu les réponses, clique pour lancer la manche suivante.", view=vue)
+                try:
+                    await asyncio.wait_for(vue.event.wait(), timeout=300)
+                except asyncio.TimeoutError:
+                    try:
+                        await msg_suivant.edit(view=None)
+                    except discord.HTTPException:
+                        pass
     finally:
         parties_en_cours.discard(channel.id)
 
@@ -3676,8 +3896,16 @@ async def slash_codenames(
 @bot.tree.command(name="arreter_jeu", description="🛑 Arrête la partie en cours dans ce salon (lanceur ou orga)")
 async def slash_arreter_jeu(interaction: discord.Interaction):
     channel = interaction.channel
-    if channel.id not in parties_en_cours:
-        await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon.", ephemeral=True)
+    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES:
+        # rien en mémoire : une partie « fantôme » (bot redémarré, sauvegarde restée sur le disque) est nettoyée par un orga
+        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes()
+        if restes and is_staff(interaction.user):
+            codenames_oublier(channel.id)
+            sqt_oublier(channel.id)
+            await interaction.response.send_message("🧹 Il n'y avait plus de partie active ici (le bot a redémarré) : j'ai nettoyé ce qui restait.")
+        else:
+            await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon (si les boutons d'un ancien message ne répondent plus, "
+                                                    "c'est que le bot a redémarré : relance une partie).", ephemeral=True)
         return
     tache, lanceur = parties_taches.get(channel.id, (None, None))
     if interaction.user.id != lanceur and not is_staff(interaction.user):
@@ -4544,6 +4772,15 @@ async def sqt_suivant(p):
         description=f"Score de l'équipe : **{p.total()} / {maxi}**\n\n" + "\n".join(lignes),
         color=discord.Color.gold()))
     sqt_oublier(p.channel.id)
+
+
+def sqt_sauvegardes() -> dict:
+    try:
+        with open(SQT_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
 
 
 def sqt_oublier(channel_id):
