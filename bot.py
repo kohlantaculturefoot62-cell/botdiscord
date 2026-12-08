@@ -2910,12 +2910,14 @@ class JoueursChoixView(View):
         self.lance = False
         self.event = asyncio.Event()
         self.add_item(JoueursSelect(self))
+        if not self.role_membres:                      # pas de rôle donné : pas de raccourci, le lanceur choisit lui-même
+            self.remove_item(self.bouton_role)
 
     def texte(self) -> str:
         noms = ", ".join(m.display_name for m in self.selection) or "*personne*"
         bornes = f"{self.minj} à {self.maxj}" if self.maxj else f"au moins {self.minj}"
         return (f"{self.titre}\n"
-                f"**Qui joue ?** Choisis les joueurs dans le menu (ça remplace la liste), puis clique sur **Lancer**.\n"
+                f"**Qui joue ?** Aucun joueur n'est choisi d'avance : sélectionne **toi-même** les joueurs dans le menu (ça remplace la liste), puis clique sur **Lancer**.\n"
                 f"👥 **{len(self.selection)} joueur(s)** ({bornes}) : {noms}")
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -3609,7 +3611,7 @@ async def codenames_reprendre(bot_instance):
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.describe(
-    role="Rôle proposé par défaut comme joueurs (défaut : les candidats) — tu pourras modifier la liste",
+    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un",
     temps_indice="Minutes laissées à chaque espion pour envoyer son indice (défaut : 5)",
     temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)"
 )
@@ -3625,16 +3627,15 @@ async def slash_codenames(
         return
 
     guild = interaction.guild
-    role = role or guild.get_role(CANDIDAT_ROLE_ID)
-    prefill = [m for m in (role.members if role else []) if not m.bot]
+    role_membres = [m for m in (role.members if role else []) if not m.bot]      # raccourci seulement si le lanceur donne un rôle
     if not await reserver_salon(interaction):
         return
 
     channel = interaction.channel
     partie = None
     try:
-        # c'est le lanceur qui choisit les joueurs (par défaut : les membres du rôle)
-        joueurs = await jeu_choisir_joueurs(interaction, "🕵️ **Codenames foot**", prefill, prefill, 3)
+        # le lanceur dit explicitement qui joue (la liste démarre vide)
+        joueurs = await jeu_choisir_joueurs(interaction, "🕵️ **Codenames foot**", [], role_membres, 3)
         if joueurs is None:
             return
         random.shuffle(joueurs)
@@ -4604,21 +4605,19 @@ async def sqt_reprendre(bot_instance):
 
 
 @bot.tree.command(name="squaretwist", description="🔲 Squaretwist : jeu coopératif de cartes à indices (2 à 10 joueurs)")
-@app_commands.describe(role="Rôle proposé par défaut comme joueurs (défaut : les candidats) — tu pourras modifier la liste")
+@app_commands.describe(role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un")
 async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role = None):
     guild = interaction.guild
     if guild is None:
         await interaction.response.send_message("⛔ À utiliser dans un serveur.", ephemeral=True)
         return
-    role = role or guild.get_role(CANDIDAT_ROLE_ID)
-    prefill = [m for m in (role.members if role else []) if not m.bot][:10]
-    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    role_membres = [m for m in (role.members if role else []) if not m.bot]      # raccourci seulement si le lanceur donne un rôle
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     lance = False
     try:
-        joueurs = await jeu_choisir_joueurs(interaction, "🔲 **Squaretwist**", prefill, role_membres, 2, 10)
+        joueurs = await jeu_choisir_joueurs(interaction, "🔲 **Squaretwist**", [], role_membres, 2, 10)
         if joueurs is None:
             return
         random.shuffle(joueurs)
