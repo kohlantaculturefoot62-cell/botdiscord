@@ -621,8 +621,8 @@ JEUX_REGLES = {
         "• À la fin de chaque manche, je montre **la réponse et les calculs de tous**, puis un bouton **Manche suivante** (lanceur ou orga) lance la suite."),
     "lettres": ("🔠 Des lettres (foot)",
         "Je tire **10 lettres** : trouve le **mot le plus long** avec.\n"
-        "• Chaque lettre ne sert qu'autant de fois qu'elle est tirée. Envoie ton mot avec le bouton.\n"
-        "• À la fin, je vérifie les mots dans le dictionnaire. Le plus long valide gagne autant de points que de lettres, **×2 à partir de 9 lettres**.\n"
+        "• Chaque lettre ne sert qu'autant de fois qu'elle est tirée. **Écris ton mot directement dans le salon** : je le vérifie tout de suite (et je le cache aux autres). Tu peux en proposer plusieurs.\n"
+        "• Un mot inexistant est refusé aussitôt, tu peux réessayer. Le plus long mot valide gagne autant de points que de lettres, **×2 à partir de 9 lettres**.\n"
         "• 3 manches, 60 secondes par défaut."),
     "pendu_foot": ("🎩 Pendu du foot",
         "Un **joueur, club, stade ou terme de foot** est caché : propose des **lettres** ou le **mot entier** dans le salon.\n"
@@ -2449,48 +2449,6 @@ def lettres_points(mot: str) -> int:
     return len(mot) * 2 if len(mot) >= 9 else len(mot)
 
 
-class LettresModal(discord.ui.Modal):
-    mot = discord.ui.TextInput(label="Ton mot", placeholder="Un seul mot, avec les lettres tirées", max_length=20)
-
-    def __init__(self, vue):
-        super().__init__(title="🔠 Ton mot")
-        self.vue = vue
-
-    async def on_submit(self, interaction: discord.Interaction):
-        vue = self.vue
-        if vue.fini:
-            await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
-            return
-        mot = normaliser(str(self.mot.value)).replace(" ", "").upper()
-        if not mot.isalpha() or len(mot) < 3:
-            await interaction.response.send_message("❌ Écris un mot d'au moins 3 lettres (lettres seulement).", ephemeral=True)
-            return
-        if not lettres_possible(mot, vue.tirage):
-            await interaction.response.send_message(
-                f"❌ **{mot}** ne s'écrit pas avec les lettres tirées (chaque lettre ne peut servir qu'autant de fois qu'elle est tirée).",
-                ephemeral=True)
-            return
-        vue.mots.setdefault(interaction.user.id, set()).add(mot)
-        await interaction.response.send_message(
-            f"✅ **{mot}** ({len(mot)} lettres) enregistré. Le dictionnaire sera vérifié à la fin. "
-            "Tu peux proposer un mot plus long tant que le temps n'est pas écoulé.", ephemeral=True)
-
-
-class LettresView(View):
-    def __init__(self, tirage):
-        super().__init__(timeout=None)
-        self.tirage = list(tirage)
-        self.mots = {}          # user_id -> {mots proposés}
-        self.fini = False
-
-    @discord.ui.button(label="✍️ Proposer un mot", style=discord.ButtonStyle.primary)
-    async def proposer(self, interaction: discord.Interaction, button: Button):
-        if self.fini:
-            await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
-            return
-        await interaction.response.send_modal(LettresModal(self))
-
-
 @bot.tree.command(name="lettres", description="🔠 Le mot le plus long : 10 lettres tirées au sort, trouve le meilleur mot !")
 @app_commands.describe(
     manches="Nombre de manches (défaut : 3)",
@@ -2509,43 +2467,96 @@ async def slash_lettres(
     await interaction.response.send_message(
         f"🔠 **DES LETTRES** — {manches} manche(s), {temps}s chacune.\n"
         "Je tire **10 lettres**. Trouve le **mot le plus long** avec ces lettres (chaque lettre autant de fois qu'elle est tirée). "
-        "Clique sur le bouton pour proposer tes mots en secret.\n"
+        "✍️ **Écris ton mot directement dans le salon** : je le vérifie aussitôt dans le dictionnaire et je le supprime pour que personne ne le copie. "
+        "Tu peux en proposer plusieurs, seul le plus long valide compte.\n"
         "🏆 Le mot valide le plus long gagne autant de points que de lettres (**×2 à partir de 9 lettres**). "
-        "Les mots sont vérifiés dans le dictionnaire à la fin de la manche."
+        "Si un mot n'existe pas, je te le dis et tu peux en essayer un autre."
     )
 
+    avertissement_envoye = False
     try:
         for numero in range(1, manches + 1):
             await asyncio.sleep(2)
             tirage = lettres_tirage()
-            view = LettresView(tirage)
-            msg = await channel.send(embed=discord.Embed(
+            await channel.send(embed=discord.Embed(
                 title=f"🔠 Manche {numero}/{manches}",
-                description=f"# {'  '.join(tirage)}\n\n⏳ **{temps} secondes**",
+                description=(f"# {'  '.join(tirage)}\n\n"
+                             f"✍️ **Écris ton mot directement dans le salon** (un seul mot). Je le vérifie tout de suite et je le cache aux autres. "
+                             f"Tu peux en proposer plusieurs : seul le plus long valide compte.\n\n⏳ **{temps} secondes**"),
                 color=discord.Color.dark_blue()
-            ), view=view)
-            await asyncio.sleep(temps)
-            view.fini = True
-            for enfant in view.children:
-                enfant.disabled = True
-            try:
-                await msg.edit(view=view)
-            except discord.HTTPException:
-                pass
+            ))
 
-            # Vérification dictionnaire : les mots les plus longs d'abord
-            candidats = sorted({m for ms in view.mots.values() for m in ms}, key=lambda m: (-len(m), m))[:60]
-            statut = await gemini_mots_valides([m.lower() for m in candidats], connus_ok=ECHELLE_VOCAB)
-            meilleurs = {}       # uid -> (mot, validite)
-            for uid, ms in view.mots.items():
-                valides = [m for m in ms if statut.get(m.lower()) is True]
-                non_verifies = [m for m in ms if statut.get(m.lower()) is None]
+            loop = asyncio.get_running_loop()
+            fin = loop.time() + temps
+            mots = {}              # uid -> {mot: True (valide) / None (non vérifié, Gemini indisponible)}
+            essais = {}            # uid -> nombre de mots refusés par le dictionnaire (limite anti-spam)
+
+            def check(m):
+                c = (m.content or "").strip()
+                return (m.channel.id == channel.id and not m.author.bot and " " not in c
+                        and 3 <= len(c) <= 20 and normaliser(c).isalpha())
+
+            while True:
+                reste = fin - loop.time()
+                if reste <= 0:
+                    break
+                try:
+                    m = await bot.wait_for("message", check=check, timeout=reste)
+                except asyncio.TimeoutError:
+                    break
+                uid = m.author.id
+                mot = normaliser(m.content.strip()).upper()
+                if not lettres_possible(mot, tirage):
+                    # impossible avec ces lettres : le message reste (ça peut être de la discussion), on prévient juste
+                    await channel.send(f"❌ {m.author.mention} : **{mot}** ne s'écrit pas avec les lettres tirées.", delete_after=6)
+                    continue
+                if essais.get(uid, 0) >= 8:
+                    await channel.send(f"⛔ {m.author.mention}, trop de mots refusés pour cette manche.", delete_after=6)
+                    try:
+                        await m.delete()
+                    except (discord.Forbidden, discord.HTTPException):
+                        pass
+                    continue
+
+                # le mot est caché dans tous les cas : personne ne doit pouvoir le copier
+                supprime = True
+                try:
+                    await m.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    supprime = False
+                    if not avertissement_envoye:
+                        avertissement_envoye = True
+                        await channel.send("⚠️ Je ne peux pas supprimer les messages ici : donne-moi la permission **Gérer les messages** "
+                                           "pour cacher les mots des joueurs.")
+
+                if mot in mots.get(uid, {}):
+                    await channel.send(f"♻️ {m.author.mention} : tu as déjà proposé ce mot.", delete_after=5)
+                    continue
+                statut = (await gemini_mots_valides([mot.lower()], connus_ok=ECHELLE_VOCAB)).get(mot.lower())
+                if statut is False:
+                    essais[uid] = essais.get(uid, 0) + 1
+                    await channel.send(f"❌ {m.author.mention} : ce mot n'existe pas dans le dictionnaire. Essaie-en un autre !", delete_after=8)
+                    continue
+                mots.setdefault(uid, {})[mot] = True if statut else None
+                if statut:
+                    if supprime:
+                        await channel.send(f"✅ {m.author.mention} a proposé un mot valide.", delete_after=6)
+                else:
+                    await channel.send(f"⚠️ {m.author.mention} : mot enregistré, mais je n'ai pas pu le vérifier (il sera à confirmer par un orga).", delete_after=8)
+                if not supprime:
+                    try:
+                        await m.add_reaction("🔒")
+                    except discord.HTTPException:
+                        pass
+
+            meilleurs = {}       # uid -> (mot, validité)
+            for uid, ms in mots.items():
+                valides = [x for x, ok in ms.items() if ok]
+                non_verifies = [x for x, ok in ms.items() if ok is None]
                 if valides:
                     meilleurs[uid] = (max(valides, key=len), True)
                 elif non_verifies:
                     meilleurs[uid] = (max(non_verifies, key=len), None)
-                elif ms:
-                    meilleurs[uid] = (max(ms, key=len), False)
 
             lignes = []
             for uid, (mot, ok) in sorted(meilleurs.items(), key=lambda x: -len(x[1][0])):
