@@ -1792,7 +1792,6 @@ CHIFFRES_RECORDS = [
 ]
 CHIFFRES_PETITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 2
 CHIFFRES_GRANDS = [25, 50, 75, 100]
-CHIFFRES_ESSAIS_MAX = 3   # essais par joueur et par manche (le nombre à trouver est caché : pas de tirage au hasard à l'infini)
 
 
 def chiffres_atteignables(plaques) -> set:
@@ -1932,73 +1931,10 @@ def chiffres_evaluer(texte: str, plaques):
     return resultat
 
 
-class ChiffresModal(discord.ui.Modal):
-    calcul = discord.ui.TextInput(
-        label="Ton calcul",
-        placeholder="Exemple : (100+25)*6-8   (× ÷ + − et parenthèses)",
-        max_length=120,
-    )
-
-    def __init__(self, vue):
-        super().__init__(title="🧮 Ton calcul")
-        self.vue = vue
-
-    async def on_submit(self, interaction: discord.Interaction):
-        vue = self.vue
-        if vue.fini:
-            await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
-            return
-        try:
-            resultat = chiffres_evaluer(str(self.calcul.value), vue.plaques)
-        except CalculErreur as e:
-            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
-            return
-        uid = interaction.user.id
-        if vue.nb_essais.get(uid, 0) >= CHIFFRES_ESSAIS_MAX:
-            await interaction.response.send_message(f"⛔ Tu as utilisé tes **{CHIFFRES_ESSAIS_MAX} essais** pour cette manche.", ephemeral=True)
-            return
-        vue.nb_essais[uid] = vue.nb_essais.get(uid, 0) + 1
-        reste = CHIFFRES_ESSAIS_MAX - vue.nb_essais[uid]
-        ecart = abs(resultat - vue.cible)
-        maintenant = asyncio.get_running_loop().time() - vue.debut
-        meilleur = vue.essais.get(uid)
-        if meilleur is None or ecart < meilleur[0]:
-            vue.essais[uid] = (ecart, maintenant)
-        if ecart == 0 and vue.gagnant is None:
-            vue.gagnant = interaction.user
-            vue.temps_gagnant = maintenant
-            vue.fini = True
-            vue.event.set()
-            await interaction.response.send_message("🎉 **Le compte est bon !**", ephemeral=True)
-            return
-        if ecart == 0:
-            await interaction.response.send_message("⌛ Quelqu'un a trouvé juste avant toi !", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            f"🧮 Ton calcul donne **{resultat}**… mais ce n'est pas le bon nombre ! "
-            + (f"Il te reste **{reste} essai(s)**." if reste else "C'était ton **dernier essai**."),
-            ephemeral=True
-        )
-
-
-class ChiffresView(View):
-    def __init__(self, plaques, cible: int):
-        super().__init__(timeout=None)
-        self.plaques, self.cible = list(plaques), cible
-        self.essais = {}
-        self.nb_essais = {}
-        self.gagnant = None
-        self.temps_gagnant = None
-        self.fini = False
-        self.event = asyncio.Event()
-        self.debut = asyncio.get_running_loop().time()
-
-    @discord.ui.button(label="🧮 Proposer mon calcul", style=discord.ButtonStyle.primary)
-    async def proposer(self, interaction: discord.Interaction, button: Button):
-        if self.fini:
-            await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
-            return
-        await interaction.response.send_modal(ChiffresModal(self))
+def chiffres_ressemble_a_un_calcul(texte: str) -> bool:
+    """Vrai si le message ressemble à un calcul (chiffres + au moins un opérateur) : évite de prendre la discussion pour une réponse."""
+    t = (texte or "").lower().replace(" ", "")
+    return bool(re.fullmatch(r"[0-9+\-*/×÷x:()−–]+", t)) and any(c.isdigit() for c in t) and any(c in "+-*/×÷x:−–" for c in t)
 
 
 @bot.tree.command(name="chiffres", description="🔢 Le compte est bon : devine le record d'un joueur et trouve-le avec 6 nombres !")
@@ -2022,10 +1958,12 @@ async def slash_chiffres(
         "Je te donne un **record de joueur**, mais **pas le nombre** : à toi de le deviner, puis de le former avec les 6 nombres "
         "(chacun **une seule fois** au maximum) grâce à **+ − × ÷** et des parenthèses. "
         "Les résultats intermédiaires doivent rester **entiers et positifs**.\n"
-        f"⚠️ **{CHIFFRES_ESSAIS_MAX} essais** par manche et par joueur : je te dirai seulement si c'est le bon nombre.\n"
-        "🏆 Bon nombre = **10 pts** (le premier). Si personne ne trouve, le calcul le plus proche gagne : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."
+        "✍️ **Écris ton calcul directement dans le salon**, par exemple `(100+25)*6-8`. "
+        "⚠️ **Une seule réponse par personne** : ton premier calcul valide est définitif, et je supprime ton message pour que personne ne copie.\n"
+        "🏆 Bon nombre = **10 pts** (le premier). Si personne ne le trouve, le calcul le plus proche gagne : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."
     )
 
+    avertissement_envoye = False
     try:
         for numero in range(1, manches + 1):
             tirage = await asyncio.to_thread(chiffres_tirage, restants)
@@ -2036,44 +1974,92 @@ async def slash_chiffres(
             restants = [r for r in restants if r != record] or list(CHIFFRES_RECORDS)
             libelle, cible = record
 
-            view = ChiffresView(plaques, cible)
-            msg = await channel.send(embed=discord.Embed(
+            await channel.send(embed=discord.Embed(
                 title=f"🔢 Manche {numero}/{manches}",
                 description=(f"❓ **Quel est {libelle} ?**\n"
-                             "*Devine le nombre, puis forme-le avec tes 6 nombres.*\n\n"
+                             "*Devine le nombre, puis forme-le avec tes 6 nombres. Écris ton calcul dans le salon !*\n\n"
                              f"🔢 Tes nombres : {'  '.join(f'**{p}**' for p in plaques)}\n\n"
-                             f"⏳ **{temps} secondes**"),
+                             f"⏳ **{temps} secondes** · une seule réponse par personne"),
                 color=discord.Color.dark_blue()
-            ), view=view)
+            ))
 
-            try:
-                await asyncio.wait_for(view.event.wait(), timeout=temps)
-            except asyncio.TimeoutError:
-                pass
-            view.fini = True
-            for enfant in view.children:
-                enfant.disabled = True
-            try:
-                await msg.edit(view=view)
-            except discord.HTTPException:
-                pass
+            loop = asyncio.get_running_loop()
+            debut = loop.time()
+            fin = debut + temps
+            reponses = {}          # user_id -> (écart, secondes)
+            gagnant = None
+
+            def check(m):
+                return (m.channel.id == channel.id and not m.author.bot
+                        and chiffres_ressemble_a_un_calcul(m.content))
+
+            while gagnant is None:
+                reste = fin - loop.time()
+                if reste <= 0:
+                    break
+                try:
+                    m = await bot.wait_for("message", check=check, timeout=reste)
+                except asyncio.TimeoutError:
+                    break
+                uid = m.author.id
+                deja = uid in reponses
+                erreur = None
+                resultat = None
+                if not deja:
+                    try:
+                        resultat = chiffres_evaluer(m.content, plaques)
+                    except CalculErreur as e:
+                        erreur = str(e)
+
+                # le message est supprimé dans tous les cas : personne ne doit pouvoir copier un calcul
+                supprime = True
+                try:
+                    await m.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    supprime = False
+                    if not avertissement_envoye:
+                        avertissement_envoye = True
+                        await channel.send("⚠️ Je ne peux pas supprimer les messages ici : donne-moi la permission **Gérer les messages** "
+                                           "pour cacher les calculs des joueurs.")
+
+                if deja:
+                    await channel.send(f"⛔ {m.author.mention}, tu as déjà répondu : **une seule réponse par personne**.", delete_after=6)
+                    continue
+                if erreur:
+                    # calcul illisible ou qui enfreint les règles : il ne compte pas, tu peux en renvoyer un
+                    await channel.send(f"❌ {m.author.mention} : {erreur} *(ce message ne compte pas, renvoie un calcul)*", delete_after=10)
+                    continue
+
+                maintenant = loop.time() - debut
+                reponses[uid] = (abs(resultat - cible), maintenant)
+                if not supprime:
+                    try:
+                        await m.add_reaction("🔒")
+                    except discord.HTTPException:
+                        pass
+                else:
+                    await channel.send(f"🔒 {m.author.mention} a envoyé sa réponse.", delete_after=8)
+                if resultat == cible:
+                    gagnant = m.author
 
             lignes = []
-            if view.gagnant:
-                scores[view.gagnant.id] = scores.get(view.gagnant.id, 0) + 10
-                lignes.append(f"✅ {view.gagnant.mention} trouve le compte exact en **{int(view.temps_gagnant)} s** ! **+10 pts**")
-            elif view.essais:
-                meilleur = min(e[0] for e in view.essais.values())
+            if gagnant:
+                scores[gagnant.id] = scores.get(gagnant.id, 0) + 10
+                lignes.append(f"✅ {gagnant.mention} trouve le bon nombre en **{int(reponses[gagnant.id][1])} s** ! **+10 pts**")
+            elif reponses:
+                meilleur = min(e for e, _ in reponses.values())
                 if meilleur <= 10:
                     pts = 7 if meilleur <= 5 else 5
-                    for uid, (ecart, _) in view.essais.items():
+                    for uid, (ecart, _) in reponses.items():
                         if ecart == meilleur:
                             scores[uid] = scores.get(uid, 0) + pts
                             lignes.append(f"🥈 <@{uid}> est le plus proche (à **{ecart}**) : **+{pts} pts**")
                 else:
                     lignes.append(f"😕 Personne n'est passé à moins de 10 (meilleur écart : {meilleur}).")
             else:
-                lignes.append("⌛ Personne n'a proposé de calcul.")
+                lignes.append("⌛ Personne n'a envoyé de calcul.")
+            if reponses:
+                lignes.append(f"👥 {len(reponses)} réponse(s) enregistrée(s).")
 
             solution = await asyncio.to_thread(chiffres_solution, plaques, cible)
             lignes.append(f"\n🎯 La réponse était **{cible}** : {libelle} !")
@@ -2082,7 +2068,7 @@ async def slash_chiffres(
             await channel.send(embed=discord.Embed(
                 title="🧮 Résultat de la manche",
                 description="\n".join(lignes),
-                color=discord.Color.green() if view.gagnant else discord.Color.orange()
+                color=discord.Color.green() if gagnant else discord.Color.orange()
             ))
             await asyncio.sleep(3)
     finally:
