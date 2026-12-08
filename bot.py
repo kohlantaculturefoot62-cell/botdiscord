@@ -80,6 +80,12 @@ class KohLantaBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(InsideRoomView())
+        self.add_view(JeuxReglesView())
+        self.add_view(CodenamesPanel())
+        self.add_view(CodenamesJouerView())
+        self.add_view(SqtIndicesView())
+        self.add_view(SqtResolutionView())
+        self.add_view(SqtDebriefView())
 
     async def on_ready(self):
         await restore_state_from_discord(self)
@@ -94,6 +100,8 @@ class KohLantaBot(commands.Bot):
             self.add_view(DashboardView(team_name))
 
         print(f"🤖 Bot connecté et prêt : {self.user}")
+        await codenames_reprendre(self)
+        await sqt_reprendre(self)
 
 bot = KohLantaBot()
 
@@ -532,10 +540,13 @@ async def slash_expulser(interaction: discord.Interaction, membre: discord.Membe
 # /reset_citations : (admin/orga) remet à zéro les phrases déjà utilisées
 # --- Spécial foot (voir le bloc « JEUX DE FOOT » plus bas) ---
 # /echelle, /echelle_preparer, /chiffres, /lettres, /pendu_foot, /qui_suis_je, /verifier_jeux
+# /squaretwist : jeu coopératif · /regles : règles d'un jeu · /arreter_jeu : arrête la partie en cours
 # ==========================================================
 
 # Salons où une partie est déjà en cours (évite les parties qui se chevauchent)
 parties_en_cours = set()
+# salon -> (tâche asyncio de la partie, id du lanceur) : permet de l'arrêter avec /arreter_jeu
+parties_taches = {}
 
 
 def normaliser(texte: str) -> str:
@@ -563,14 +574,107 @@ async def reserver_salon(interaction: discord.Interaction) -> bool:
         await interaction.response.send_message("⛔ Une partie est déjà en cours dans ce salon !", ephemeral=True)
         return False
     parties_en_cours.add(interaction.channel.id)
+    parties_taches[interaction.channel.id] = (asyncio.current_task(), interaction.user.id)
     return True
 
 
-@bot.tree.command(name="jeux", description="Affiche la liste des mini-jeux disponibles")
+# ------------------------------------------
+# 🎮 /jeux et /regles : la liste des jeux + les règles de chacun (menu déroulant)
+# ------------------------------------------
+JEUX_REGLES = {
+    "totem": ("🗿 Totem maudit",
+        "Un **nombre secret** est caché entre 1 et le maximum choisi (100 par défaut).\n"
+        "• Tape simplement un nombre dans le salon : je réponds **plus haut** ⬆️ ou **plus bas** ⬇️.\n"
+        "• Vous avez **90 secondes**.\n"
+        "• Le **premier à trouver** le nombre gagne (l'immunité, dans le jeu du camp) 🔥."),
+    "qui_a_dit": ("🕵️ Qui a dit ça ?",
+        "Je pioche une **phrase écrite sur le serveur** et tu dois deviner **qui l'a écrite**.\n"
+        "• Vote avec les **boutons** (les candidats et les éliminés sont proposés).\n"
+        "• 3 manches par défaut, **30 s** pour voter à chaque fois (réglable).\n"
+        "• **1 point** par bonne réponse. Les phrases ne se répètent jamais.\n"
+        "• `/qui_a_dit_spectateurs` : même jeu avec les salons que les spectateurs voient (à lancer dans un salon des spectateurs)."),
+    "rapidite": ("⚡ Rapidité",
+        "Un bouton gris apparaît : il devient **vert** au bout d'un délai aléatoire.\n"
+        "• Clique dessus **le plus vite possible** une fois vert (avant, ça ne compte pas).\n"
+        "• Le plus rapide gagne la manche (**1 point**) et son temps en millisecondes est affiché.\n"
+        "• 3 manches par défaut."),
+    "anagramme": ("🔤 Anagramme",
+        "Je mélange les lettres d'un mot : **remets-les dans l'ordre**.\n"
+        "• Écris ta réponse directement dans le salon, **20 secondes** par mot.\n"
+        "• Le premier à écrire le bon mot gagne **1 point**. 5 mots par défaut."),
+    "duel": ("⚔️ Duel",
+        "**Pierre – Feuille – Machette** entre deux joueurs : `/duel adversaire:@quelqu'un`.\n"
+        "• Chacun choisit son arme **en secret** (60 secondes).\n"
+        "• 🪨 Pierre bat 🔪 Machette · 🔪 Machette bat 🍃 Feuille · 🍃 Feuille bat 🪨 Pierre.\n"
+        "• Même arme = égalité, on relance."),
+    "echelle": ("🪜 Échelle de mots (foot)",
+        "Passe d'un **mot de départ** à un **mot d'arrivée** (par exemple d'un joueur à un autre) en **changeant une seule lettre à chaque étape**.\n"
+        "• Clique sur **Proposer** et écris tes mots d'étape dans l'ordre. Chaque étape doit être un **vrai mot** (ou un nom de joueur connu) ; je vérifie.\n"
+        "• Les mots peuvent avoir n'importe quelle longueur tant qu'on garde la même longueur d'une étape à l'autre.\n"
+        "• Premier à réussir : **+2 pts**, **+3 pts** avec la chaîne la plus courte possible ⭐.\n"
+        "• `theme:joueurs` (défis vérifiés d'avance) ou `theme:mots`."),
+    "chiffres": ("🔢 Le compte est bon (foot)",
+        "Je te donne un **record de joueur** (ex. « le nombre de matchs de Xavi au Barça ») **sans le nombre** : devine-le !\n"
+        "• Tu as **6 nombres** : forme ta réponse avec **+ − × ÷** et des parenthèses, chaque nombre **une seule fois au maximum**, résultats intermédiaires **entiers et positifs**.\n"
+        "• Écris ton calcul **directement dans le salon**, par exemple `(100+25)*6-8`. **Une seule réponse par personne** : ton premier calcul valide est définitif et je supprime ton message.\n"
+        "• Bon nombre : **10 pts** pour le premier. Sinon le plus proche : **7 pts** (à 5 près) ou **5 pts** (à 10 près)."),
+    "lettres": ("🔠 Des lettres (foot)",
+        "Je tire **10 lettres** : trouve le **mot le plus long** avec.\n"
+        "• Chaque lettre ne sert qu'autant de fois qu'elle est tirée. Envoie ton mot avec le bouton.\n"
+        "• À la fin, je vérifie les mots dans le dictionnaire. Le plus long valide gagne autant de points que de lettres, **×2 à partir de 9 lettres**.\n"
+        "• 3 manches, 60 secondes par défaut."),
+    "pendu_foot": ("🎩 Pendu du foot",
+        "Un **joueur, club, stade ou terme de foot** est caché : propose des **lettres** ou le **mot entier** dans le salon.\n"
+        "• Un nombre limité d'**erreurs** est autorisé. Un mot entier raté **ne coûte pas** de vie.\n"
+        "• Celui qui trouve le mot (dernière lettre ou mot entier) gagne **2 pts**."),
+    "qui_suis_je": ("❓ Qui suis-je ? (foot)",
+        "Je donne des **indices sur un joueur**, de plus en plus faciles, à intervalles réguliers. Écris son **nom** dans le salon !\n"
+        "• Trouvé au 1er indice = **5 pts**, au 2e = **4 pts**… jusqu'à **1 pt** au dernier indice."),
+    "squaretwist": ("🔲 Squaretwist (coopératif)",
+        "**Jeu coopératif** : toute l'équipe cherche à retrouver, grâce aux indices, la **place** et l'**orientation** des cartes du carré de chaque joueur. **Un seul score d'équipe.**\n\n"
+        "**Les indices** — Chaque joueur a un carré de **4 cartes** (2×2) avec un **mot sur chaque côté** de chaque carte, plus une **5ᵉ carte en trop**. "
+        "Sur chacune des **4 faces extérieures** du carré (haut, droite, bas, gauche) se trouvent **2 mots**. "
+        "Il écrit **un indice par face** : il doit faire penser **aux deux mots de cette face à la fois** et ne peut pas être un mot des cartes. "
+        "Chaque indice se **valide** et se **dévalide** à tout moment. La manche démarre quand tout le monde a validé ses 4 indices.\n\n"
+        "**La résolution** — À tour de rôle, on résout le carré d'un joueur (l'**auteur**, qui ne touche à rien). Les cartes sont mélangées : 4 dans le carré, 1 sur le côté, 1 emplacement vide. Les solveurs ne voient que les 4 indices autour du carré : à eux de retrouver quelles cartes, où, et dans quel sens.\n"
+        "• 🔄 Le **maître des rotations** tourne les cartes (↺ ↻) et pivote tout le carré.\n"
+        "• 🧩 Le **maître des positions** déplace les cartes : il clique une carte puis un emplacement, les deux cartes s'échangent (ou la carte va dans l'emplacement vide).\n"
+        "• ✅ Le **maître de la validation** valide le carré.\n"
+        "Chacun ouvre ses commandes avec le bouton **Mes commandes** (privé) ; tout le monde voit les actions en direct. Les 3 rôles **tournent** d'un carré à l'autre. "
+        "À 3 joueurs un solveur cumule 2 rôles ; à 2 joueurs le seul solveur cumule les 3. L'**hôte** peut reprendre la main à tout moment (bouton 🙋) puis la redonner.\n"
+        "Après validation, chaque carte est 🟩 (bonne place **et** bonne rotation) ou 🟧, puis c'est le **débrief**.\n\n"
+        "**Les points** — chaque carte verte rapporte **1 point** à l'équipe (4 max par carré).\n"
+        "**Fin** — quand chaque carré a été résolu. Seuls l'auteur et l'hôte passent au carré suivant. **2 à 10 joueurs**, celui qui lance choisit qui joue."),
+}
+
+
+class JeuxReglesSelect(discord.ui.Select):
+    def __init__(self):
+        options = [discord.SelectOption(label=nom.split(" ", 1)[1][:100], value=cle, emoji=nom.split(" ", 1)[0])
+                   for cle, (nom, _) in JEUX_REGLES.items()]
+        super().__init__(placeholder="📖 Voir les règles d'un jeu…", options=options, custom_id="jeux:regles", min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.send_message(embed=jeux_regles_embed(self.values[0]), ephemeral=True)
+
+
+class JeuxReglesView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(JeuxReglesSelect())
+
+
+def jeux_regles_embed(cle):
+    nom, texte = JEUX_REGLES[cle]
+    return discord.Embed(title=f"📖 Règles — {nom}", description=texte[:4000], color=discord.Color.orange())
+
+
+@bot.tree.command(name="jeux", description="Affiche la liste des mini-jeux disponibles (et leurs règles)")
 async def slash_jeux(interaction: discord.Interaction):
     embed = discord.Embed(
         title="🎮 Mini-jeux du camp",
         description=(
+            "**Classiques**\n"
             "🗿 `/totem` — Devine le nombre secret avant les autres\n"
             "🕵️ `/qui_a_dit` — Qui a dit cette phrase ? (citations tirées des salons)\n"
             "👁️ `/qui_a_dit_spectateurs` — Idem, mais avec les salons secrets (réservé aux spectateurs)\n"
@@ -578,15 +682,31 @@ async def slash_jeux(interaction: discord.Interaction):
             "🔤 `/anagramme` — Remets les lettres dans l'ordre\n"
             "⚔️ `/duel` — Pierre-Feuille-Machette contre un autre joueur\n\n"
             "**⚽ Spécial foot**\n"
-            "🔤 `/echelle` — Passe d'un joueur à un autre en changeant une lettre à la fois\n"
+            "🪜 `/echelle` — Passe d'un joueur à un autre en changeant une lettre à la fois\n"
             "🔢 `/chiffres` — Le compte est bon : devine le record d'un joueur\n"
             "🔠 `/lettres` — Le mot le plus long avec 10 lettres tirées au sort\n"
             "🎩 `/pendu_foot` — Pendu : joueurs, clubs, stades, termes de foot\n"
-            "❓ `/qui_suis_je` — Devine le joueur grâce aux indices"
+            "❓ `/qui_suis_je` — Devine le joueur grâce aux indices\n\n"
+            "**🤝 Coopératif**\n"
+            "🔲 `/squaretwist` — Retrouvez ensemble la place et l'orientation des cartes grâce aux indices (2 à 10 joueurs, celui qui lance choisit qui joue)\n\n"
+            "🛑 `/arreter_jeu` — Arrête la partie en cours dans ce salon (lanceur ou orga)\n"
+            "📖 `/regles` — Les règles d'un jeu au choix"
         ),
         color=discord.Color.orange()
     )
-    await interaction.response.send_message(embed=embed)
+    embed.set_footer(text="📖 Choisis un jeu dans le menu ci-dessous pour lire ses règles.")
+    await interaction.response.send_message(embed=embed, view=JeuxReglesView())
+
+
+@bot.tree.command(name="regles", description="📖 Affiche les règles d'un mini-jeu")
+@app_commands.describe(jeu="Le jeu dont tu veux connaître les règles")
+@app_commands.choices(jeu=[app_commands.Choice(name=nom, value=cle) for cle, (nom, _) in JEUX_REGLES.items()])
+async def slash_regles(interaction: discord.Interaction, jeu: app_commands.Choice[str]):
+    cle = jeu.value if hasattr(jeu, "value") else jeu
+    if cle not in JEUX_REGLES:
+        await interaction.response.send_message("❌ Jeu inconnu.", ephemeral=True)
+        return
+    await interaction.response.send_message(embed=jeux_regles_embed(cle), ephemeral=True)
 
 
 # ------------------------------------------
@@ -2630,6 +2750,1889 @@ async def slash_verifier_jeux(interaction: discord.Interaction):
     blocs = _decouper_message(lignes)
     for bloc in blocs:
         await interaction.followup.send(bloc, ephemeral=True)
+
+
+# ------------------------------------------
+# 🕵️ CODENAMES FFA — BASE DE MOTS DU FOOT
+# ------------------------------------------
+# Tous les mots sont liés au foot (joueurs, clubs, stades, entraîneurs, compétitions, sélections, vocabulaire du jeu).
+# Ajoute-en librement : séparés par des virgules, 25 caractères maximum chacun. Les doublons sont retirés automatiquement.
+CODENAMES_TXT = """
+Messi, Ronaldo, Neymar, Mbappé, Benzema, Griezmann, Zidane, Henry, Platini, Cantona, Pelé, Maradona, Cruyff, Beckenbauer,
+Maldini, Baggio, Totti, Pirlo, Buffon, Ronaldinho, Kaká, Rivaldo, Romário, Zlatan, Drogba, Eto'o, Weah, Salah, Mané,
+Haaland, Lewandowski, Kane, De Bruyne, Modrić, Kroos, Xavi, Iniesta, Busquets, Puyol, Piqué, Ramos, Casillas, Raúl, Figo,
+Beckham, Rooney, Gerrard, Lampard, Scholes, Giggs, Vieira, Pirès, Trezeguet, Thuram, Desailly, Barthez, Lloris, Giroud,
+Pogba, Kanté, Varane, Dembélé, Hazard, Lukaku, Courtois, Suárez, Cavani, Agüero, Tévez, Riquelme, Batistuta, Crespo,
+Zanetti, Cannavaro, Nesta, Inzaghi, Vieri, Shevchenko, Nedvěd, Bergkamp, Van Basten, Gullit, Rijkaard, Koeman, Robben,
+Sneijder, Van Persie, Seedorf, Kluivert, Müller, Klose, Lahm, Neuer, Ballack, Özil, Götze, Reus, Sané, Musiala,
+Bellingham, Foden, Saka, Rice, Grealish, Sterling, Vardy, Shearer, Owen, Terry, Ferdinand, Kompany, Fabregas, Torres,
+Villa, Morata, Pedri, Gavi, Yamal, Vinícius, Rodrygo, Valverde, Camavinga, Tchouaméni, Saliba, Rabiot, Coman, Ribéry,
+Nasri, Gignac, Payet, Lacazette, Fekir, Dugarry, Djorkaeff, Karembeu, Lizarazu, Matuidi, Umtiti, Eusébio, Garrincha,
+Cafu, Zico, Sócrates, Kempes, Aimar, Hagi, Stoïchkov, Yachine, Zola, Alisson, Ederson, Cancelo, Bernardo Silva,
+Rúben Dias, Leão, Di María, Otamendi, Lautaro, Dybala, Osimhen, Kvaratskhelia, Son, Diego Costa, Kolo Muani,
+Thiago Silva, Marquinhos, Verratti, Donnarumma, Hakimi, Ben Arfa, Ben Yedder, Mahrez, Ibrahimović, Cristiano,
+Barcelone, Real Madrid, Atlético, Séville, Valence, Villarreal, Bilbao, Liverpool, Manchester United, Manchester City,
+Arsenal, Chelsea, Tottenham, Newcastle, Everton, Leeds, West Ham, Juventus, Milan, Inter, Naples, Roma, Lazio,
+Fiorentina, Atalanta, Bayern, Dortmund, Leverkusen, Leipzig, Schalke, Hambourg, Ajax, PSV, Feyenoord, Benfica, Porto,
+Sporting, PSG, Marseille, Lyon, Monaco, Lille, Nantes, Rennes, Lens, Nice, Bordeaux, Saint-Étienne, Auxerre, Strasbourg,
+Metz, Toulouse, Montpellier, Brest, Reims, Celtic, Rangers, Galatasaray, Fenerbahçe, Besiktas, Boca Juniors,
+River Plate, Flamengo, Santos, Palmeiras, Corinthians, Al-Nassr, Inter Miami, Olympiakos, Anderlecht, Zenit, Shakhtar,
+Camp Nou, Bernabéu, Anfield, Old Trafford, Wembley, Maracanã, San Siro, Allianz Arena, Parc des Princes, Vélodrome,
+Stade de France, Emirates, Stamford Bridge, Etihad, Bombonera, Azteca, Mestalla, Metropolitano, Geoffroy-Guichard,
+Bollaert, Groupama Stadium, Stade Louis-II, Pierre-Mauroy, Allianz Riviera, Roazhon Park, Villa Park, Goodison Park,
+Craven Cottage, Hampden Park, Signal Iduna Park, Olympiastadion, Stadio Olimpico, Stade de la Luz, Dragão,
+Amsterdam Arena,
+Guardiola, Mourinho, Ancelotti, Ferguson, Wenger, Klopp, Simeone, Conte, Tuchel, Flick, Deschamps, Domenech, Jacquet,
+Lippi, Capello, Sacchi, Löw, Southgate, Pochettino, Emery, Luis Enrique, Del Bosque, Scolari, Benítez, Ranieri, Bielsa,
+Michels, Happel, Lemerre, Santini, Blanc,
+Ligue des champions, Ligue Europa, Coupe du monde, Euro, Copa América, CAN, Ligue 1, Premier League, Liga, Serie A,
+Bundesliga, Coupe de France, FA Cup, Supercoupe, Ballon d'Or, Soulier d'Or, Gant d'Or, Trophée Yachine,
+Mondial des clubs, Coupe des confédérations, Jeux olympiques, Gold Cup, Ligue des nations,
+France, Brésil, Argentine, Allemagne, Italie, Espagne, Angleterre, Portugal, Pays-Bas, Belgique, Croatie, Uruguay,
+Maroc, Sénégal, Japon, Mexique, Danemark, Nigeria, Cameroun, Algérie, Côte d'Ivoire, Colombie, Suisse, Pologne, Écosse,
+Pays de Galles, États-Unis, Corée du Sud, Les Bleus, La Roja, Seleção, Squadra Azzurra, Albiceleste, Mannschaft,
+Lions, Éléphants,
+Arbitre, VAR, Penalty, Corner, Coup franc, Hors-jeu, Carton jaune, Carton rouge, But, Gardien, Défenseur, Milieu,
+Attaquant, Ailier, Latéral, Libéro, Capitaine, Remplaçant, Banc de touche, Tribune, Supporter, Ultra, Maillot, Crampons,
+Protège-tibias, Brassard, Ballon, Filet, Poteau, Barre transversale, Tacle, Dribble, Passe, Tir, Frappe, Tête, Une-deux,
+Centre, Volée, Retourné, Lob, Râteau, Madjer, Panenka, Sombrero, Ciseau, Mercato, Transfert, Prêt, Clause, Contrat,
+Agent, Sélectionneur, Entraîneur, Tactique, Pressing, Contre-attaque, Possession, Défense, Bloc, Mur, Coup d'envoi,
+Mi-temps, Prolongation, Tirs au but, Arrêts de jeu, Match nul, Victoire, Défaite, Classement, Championnat, Coupe, Finale,
+Demi-finale, Barrage, Relégation, Promotion, Derby, Clasico, Pelouse, Vestiaire, Terrain, Rond central, Surface,
+Point de penalty, Ligne de but, Touche, Sifflet, Chrono, Tunnel, Staff, Kiné, Titulaire, Doublé, Triplé, Quadruplé,
+Contre son camp, Passe décisive, Parade, Arrêt, Dégagement, Relance, Faute, Simulation, Avantage, Expulsion,
+Suspension, Blessure, Ligament, Pubalgie, Jonglage, Gazon, Éclairage, Hymne, Fanion, Écharpe, Banderole, Kop, Virage,
+Loge, Buvette, Billet, Abonnement, Pyrotechnie, Chant, Chambrage, Cage, Ballon rond, Gamelle, Lucarne, Poteau rentrant,
+Tête plongeante, Coup de tête, Pied gauche, Pied droit, Cuisse, Ailier gauche, Pointe, Numéro 10, Numéro 9, Meneur,
+Sentinelle, Piston, Gardien de but, Arrière, Stoppeur, Faux 9, Buteur, Passeur, Pivot, Chevauchée, Raid,
+Débordement, Appel, Croisé, Frappe lourde, Coup du chapeau, Sauvetage, Tacle glissé, Duel, Première période,
+Seconde période, Temps additionnel, Poule, Huitième, Quart de finale, Match aller, Match retour,
+Score, Remontada, Exploit, Classico, Clean sheet, Invincibles, Quadruple,
+Centenaire, Légende, Idole, Révélation, Espoir, Pépite, Formation, Centre de formation, Académie, Recrue, Cadre,
+Brassard de capitaine, Vice-capitaine, Rotation, Turnover, Calendrier, Trêve, Reprise, Préparation, Stage, Amical,
+Tournoi, Qualifications, Éliminatoires, Sélection, Convocation, Sélection nationale, Équipe de France,
+Bleus, Maillot extérieur, Sponsor, Équipementier, Flocage, Numéro, Capuche, Short, Chaussettes,
+Chasuble, Plot, Échelle, Cerceau, Mini-but, Ballon d'entraînement, Rondo, Toro, Jeu à treize, Tennis-ballon,
+Panini, Vignette, Album, UEFA, FIFA, Fédération, Ligue de football professionnel, Conseil de discipline,
+Pelouse synthétique, Pelouse hybride, Goal-line, Chronomètre, Oreillette, Drapeau, Assistant, Quatrième arbitre
+"""
+# Joueurs et clubs un peu moins connus, de championnats variés
+CODENAMES_TXT += ",\n" + """
+Gourcuff, Cabaye, Ménez, Gameiro, Sissoko, Valbuena, Rothen, Pedretti, Frau, Wiltord, Dhorasoo, Malouda, Saha, Anelka, Cissé, Hoarau, Gomis, Kalou, Pauleta, Lisandro, Juninho, Chamakh, Sagna, Evra, Abidal, Clichy, Squillaci, Givet, Gallas, Sakho, Mavuba, Makélélé, Luccin, Gourvennec, Carrasso, Mandanda, Ruffier, Landreau, Coupet, Frey, Rami, Mexès, Ciani, Boumsong, Diarra, Cheyrou, Bonnart, Nilmar, Briand, Bastos, Gonalons, Lopes, Tiago, Toulalan, Källström, Pjanić, Džeko, Kolarov, Perišić, Brozović, Rakitić, Mandžukić, Kovačić, Lovren, Vida, Subašić, Mitrović, Tadić, Kostić, Jovetić, Vidić, Ivanović, Matić, Milinković, Vlahović, Zieliński, Szczęsny, Milik, Błaszczykowski, Piszczek, Glik, Bednarek, Hamšík, Škrtel, Čech, Rosický, Baroš, Koller, Šmicer, Poborský, Berbatov, Penev, Mutu, Chivu, Răducioiu, Popescu, Petrescu, Forsberg, Larsson, Ljungberg, Isak, Kulusevski, Lindelöf, Schmeichel, Laudrup, Tomasson, Bendtner, Eriksen, Højbjerg, Delaney, Riise, Solskjær, Carew, Ødegaard, Sørloth, Pukki, Litmanen, Hyypiä, Crouch, Defoe, Heskey, Carrick, Lescott, Milner, Walcott, Zaha, Wilshere, Barkley, Sturridge, Welbeck, Lallana, Henderson, Shelvey, Dyche, Pulis, Allardyce, Redknapp, Moyes, Hodgson, Pardew, Dalglish, Strachan, McCoist, McTominay, Gilmour, Keane, Given, Duff, Bale, Ramsey, Rush, Mata, Navas, Negredo, Llorente, Soldado, Callejón, Iraola, Etxeberria, Valerón, Mendieta, Helguera, Hierro, Salgado, Albelda, Aranzubia, Joaquín, Capdevila, Marchena, Parejo, Cazorla, Isco, Koke, Oyarzabal, Rodri, Zubimendi, Merino, Carvajal, Asensio, Di Natale, Toni, Gilardino, Quagliarella, Cassano, Pazzini, Balotelli, Borriello, Miccoli, Gattuso, Ambrosini, Camoranesi, Zambrotta, Grosso, Oddo, Peruzzi, Toldo, Abbiati, Handanović, Brocchi, Montella, Signori, Di Canio, Vialli, Mancini, Zenga, Tardelli, Conti, Baresi, Costacurta, Albertini, Chiesa, Barella, Tonali, Locatelli, Immobile, Insigne, Jorginho, Berardi, Zaniolo, Podolski, Schweinsteiger, Mertesacker, Hummels, Boateng, Khedira, Kießling, Schürrle, Kruse, Draxler, Brandt, Havertz, Kimmich, Gnabry, Goretzka, Füllkrug, Wirtz, Süle, Rüdiger, Hrubesch, Völler, Matthäus, Brehme, Kahn, Lehmann, Effenberg, Basler, Möller, Häßler, Sammer, Bierhoff, Ziege, Jeremies, Huntelaar, Kuyt, Van der Vaart, Babel, Strootman, Wijnaldum, De Jong, Gakpo, Dumfries, Bergwijn, Weghorst, Depay, Blind, De Vrij, Stekelenburg, Witsel, Fellaini, Vertonghen, Alderweireld, Mertens, Carrasco, Origi, Batshuayi, Benteke, Tielemans, Doku, Trossard, Deco, Rui Costa, Nuno Gomes, Simão, Nani, Quaresma, Moutinho, Meireles, Postiga, Bruno Alves, Carvalho, Pepe, Coentrão, Éder, Renato Sanches, João Félix, Neves, Palhinha, Vitinha, Forlán, Lugano, Recoba, Francescoli, Godín, Giménez, Bentancur, Chilavert, Higuita, Valderrama, Asprilla, Falcao, James, Cuadrado, Zapata, Ospina, Mascherano, Saviola, Palermo, Verón, Ortega, Redondo, Ayala, Heinze, Milito, Cambiasso, Lavezzi, Higuaín, Mac Allister, Paredes, Julián Álvarez, Garnacho, Zamorano, Vidal, Bravo, Medel, Aránguiz, Valdivia, Suazo, Robinho, Adriano, Elano, Gilberto Silva, Kléberson, Denílson, Edmundo, Careca, Bebeto, Dunga, Taffarel, Aldair, Mazinho, Zé Roberto, Lúcio, Maicon, Dani Alves, Marcelo, Fred, Hulk, Oscar, Willian, Fernandinho, Paulinho, Firmino, Richarlison, Raphinha, Antony, Paquetá, Casemiro, Fabinho, Militão, Bremer, Endrick, Kanu, Okocha, Yobo, Mikel, Song, Mboma, Milla, Geremi, Zokora, Gervinho, Kanouté, Diouf, Camara, Bouba Diop, Koulibaly, Gueye, Ziyech, Amrabat, Boufal, En-Nesyri, Bounou, Hadji, Belhadj, Slimani, Bennacer, Brahimi, Feghouli, Bounedjah, Aboutrika, Zaki, Elneny, Marmoush, Iheanacho, Lookman, Chukwueze, Ndidi, Partey, Ayew, Essien, Muntari, Appiah, Kudus, Park, Hwang, Kagawa, Honda, Nakata, Nakamura, Endo, Minamino, Mitoma, Kubo, Tomiyasu, Cahill, Kewell, Viduka, Schwarzer, Bresciano, Dempsey, Donovan, Pulisic, McKennie, Reyna, Chicharito, Márquez, Ochoa, Guardado, Hugo Sánchez, Borgetti,
+Sochaux, Guingamp, Angers, Le Havre, Caen, Lorient, Clermont, Ajaccio, Bastia, Sedan, Valenciennes, Troyes, Dijon, Amiens, Nîmes, Châteauroux, Gueugnon, Istres, Créteil, Niort, Quevilly, Red Star, Laval, Grenoble, Pau, Rodez, Annecy, Paris FC, Concarneau, Épinal, Cannes, Martigues, Burnley, Brentford, Fulham, Wigan, Stoke, Hull, Swansea, Cardiff, Watford, Norwich, Ipswich, Reading, Southampton, Bournemouth, Brighton, Crystal Palace, Wolverhampton, Sunderland, Middlesbrough, Blackburn, Bolton, Derby, Nottingham Forest, Leicester, Sheffield Wednesday, Barnsley, Millwall, Huddersfield, Luton, Wrexham, Portsmouth, Charlton, Oxford, Bristol City, Coventry, Birmingham, West Brom, Cagliari, Udinese, Sampdoria, Genoa, Torino, Bologne, Parme, Empoli, Lecce, Vérone, Sassuolo, Palerme, Catane, Chievo, Brescia, Pérouse, Cesena, Spezia, Salernitana, Monza, Cremonese, Venise, Bari, Getafe, Osasuna, Celta, Betis, Alavés, Levante, Eibar, Majorque, Gérone, Espanyol, Deportivo, Grenade, Almería, Elche, Rayo, Valladolid, Las Palmas, Cadix, Saragosse, Málaga, Sporting Gijón, Oviedo, Huesca, Leganés, Numancia, Tenerife, Racing Santander, Mayence, Fribourg, Wolfsburg, Augsbourg, Cologne, Stuttgart, Hoffenheim, Brême, Gladbach, Bochum, Union Berlin, Hertha, Francfort, Nuremberg, Kaiserslautern, Düsseldorf, Darmstadt, Heidenheim, Paderborn, Ingolstadt, Karlsruhe, Fürth, Sankt Pauli, Rostock, Brunswick, Bielefeld, Utrecht, Twente, AZ Alkmaar, Vitesse, Heerenveen, Groningue, Willem II, Sparta Rotterdam, Braga, Guimarães, Boavista, Belenenses, Estoril, Famalicão, Rio Ave, Gand, Bruges, Genk, Standard, Charleroi, Malines, Lokeren, Courtrai, Louvain, Hearts, Hibernian, Aberdeen, Dundee, Kilmarnock, Sparta Prague, Slavia Prague, Viktoria Plzeň, Legia, Lech Poznań, Wisła Cracovie, Dinamo Zagreb, Hajduk, Rijeka, Étoile Rouge, Partizan, Steaua, Dinamo Bucarest, Ludogorets, CSKA Sofia, Levski, Bâle, Young Boys, Zurich, Servette, Salzbourg, Rapid Vienne, Sturm Graz, Malmö, Copenhague, Brøndby, Rosenborg, Molde, AIK, Djurgården, Ferencváros, Maccabi Tel-Aviv, AEK Athènes, PAOK, Panathinaïkos, Trabzonspor, Başakşehir, Spartak Moscou, Lokomotiv, Dynamo Kiev, Dnipro, BATE Borisov, Qarabağ, Apoel, Sheriff, Astana, Seattle, LAFC, Toronto, Atlanta, Cruz Azul, Pumas, Tigres, Monterrey, Chivas, Toluca, Pachuca, Independiente, Racing Club, San Lorenzo, Estudiantes, Vélez, Lanús, Newell's, Rosario Central, Peñarol, Nacional, Colo-Colo, Gremio, Cruzeiro, Botafogo, Vasco, Fluminense, Internacional, Atlético Mineiro, São Paulo, Athletico, Bahia, Fortaleza, LDU Quito, Olimpia, Cerro Porteño, Alianza Lima, Millonarios, Urawa, Kashima, Al-Hilal, Al-Ahly, Zamalek, Espérance, Wydad, Raja Casablanca, Mamelodi Sundowns, TP Mazembe, Kaizer Chiefs, Orlando Pirates, Al-Ittihad, Al-Sadd, Jeonbuk, Ulsan, Persepolis, Esteghlal, Melbourne Victory,
+Riazor, San Mamés, Anoeta, Balaídos, El Sadar, Delle Alpi, Marassi, Artemio Franchi, San Paolo, Ennio Tardini, Dall'Ara, Bentegodi, Ibrox, Celtic Park, Pittodrie, Tynecastle, Hillsborough, Elland Road, St James' Park, Turf Moor, Carrow Road, Molineux, The Hawthorns, Selhurst Park, Loftus Road, Upton Park, Highbury, White Hart Lane, Ewood Park, Bramall Lane, Vicarage Road, Fratton Park, Stade Gerland, Parc Lescure, Stade de la Beaujoire, Stade Marcel-Picot, Stade Bonal, La Meinau, Stade Vélodrome, Stade Océane, Stade du Hainaut
+"""
+
+
+def _codenames_construire_base():
+    base, vus = [], set()
+    for brut in CODENAMES_TXT.replace("\n", " ").split(","):
+        mot = " ".join(brut.split())
+        cle = normaliser(mot)
+        if mot and cle not in vus and len(mot) <= 25:
+            vus.add(cle)
+            base.append(mot)
+    return base
+
+
+CODENAMES_BASE = _codenames_construire_base()
+CODENAMES_UTILISES_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codenames_mots_utilises.json")
+
+
+def codenames_tirer_grilles(nb_grilles: int) -> list:
+    """Tire `nb_grilles` grilles de 16 mots. Les mots ne se répètent pas dans une partie, ni d'une partie à l'autre
+    (la mémoire est vidée quand il ne reste plus assez de mots neufs). Renvoie une liste de (mots, couleurs)."""
+    try:
+        with open(CODENAMES_UTILISES_FICHIER, "r", encoding="utf-8") as f:
+            utilises = set(json.load(f))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        utilises = set()
+    besoin = nb_grilles * 16
+    neufs = [m for m in CODENAMES_BASE if normaliser(m) not in utilises]
+    if len(neufs) < min(besoin, len(CODENAMES_BASE)):
+        utilises, neufs = set(), list(CODENAMES_BASE)          # on repart de zéro
+    random.shuffle(neufs)
+    reserve = list(neufs)
+    autres = [m for m in CODENAMES_BASE if m not in set(neufs)]
+    random.shuffle(autres)
+    reserve += autres                                           # si vraiment trop de joueurs : on complète avec des mots déjà vus
+    grilles = []
+    pos = 0
+    for _ in range(nb_grilles):
+        mots = reserve[pos:pos + 16]
+        pos += 16
+        if len(mots) < 16:                                      # base épuisée (énorme partie) : on pioche au hasard
+            mots = random.sample(CODENAMES_BASE, 16)
+        couleurs = ["O"] * 8 + ["B"] * 5 + ["N"] * 3
+        random.shuffle(couleurs)
+        grilles.append((mots, couleurs))
+        utilises.update(normaliser(m) for m in mots)
+    try:
+        tmp = CODENAMES_UTILISES_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(sorted(utilises), f, ensure_ascii=False)
+        os.replace(tmp, CODENAMES_UTILISES_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de mémoriser les mots utilisés : {e}")
+    return grilles
+
+
+
+
+# ==========================================================
+# 👥 CHOIX DES JOUEURS PAR LE LANCEUR (partagé par plusieurs jeux)
+# ==========================================================
+class JoueursSelect(discord.ui.UserSelect):
+    def __init__(self, vue):
+        super().__init__(placeholder="👥 Choisir les joueurs (remplace la liste)", min_values=0, max_values=25, row=0)
+        self.vue = vue
+
+    async def callback(self, interaction: discord.Interaction):
+        membres = []
+        for u in self.values:
+            m = interaction.guild.get_member(u.id) if interaction.guild else None
+            m = m or (u if hasattr(u, "guild_permissions") else None)
+            if m is not None and not m.bot:
+                membres.append(m)
+        self.vue.selection = membres
+        await interaction.response.edit_message(content=self.vue.texte(), view=self.vue)
+
+
+class JoueursChoixView(View):
+    """Panneau privé du lanceur : il choisit qui joue, puis lance."""
+    def __init__(self, lanceur_id, titre, prefill, role_membres, minj, maxj):
+        super().__init__(timeout=600)
+        self.lanceur_id = lanceur_id
+        self.titre = titre
+        self.selection = list(prefill)
+        self.role_membres = list(role_membres)
+        self.minj, self.maxj = minj, maxj
+        self.lance = False
+        self.event = asyncio.Event()
+        self.add_item(JoueursSelect(self))
+
+    def texte(self) -> str:
+        noms = ", ".join(m.display_name for m in self.selection) or "*personne*"
+        bornes = f"{self.minj} à {self.maxj}" if self.maxj else f"au moins {self.minj}"
+        return (f"{self.titre}\n"
+                f"**Qui joue ?** Choisis les joueurs dans le menu (ça remplace la liste), puis clique sur **Lancer**.\n"
+                f"👥 **{len(self.selection)} joueur(s)** ({bornes}) : {noms}")
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.lanceur_id:
+            await interaction.response.send_message("⛔ Seul celui qui a lancé le jeu choisit les joueurs.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        self.event.set()
+
+    @discord.ui.button(label="Tout le rôle", emoji="👥", style=discord.ButtonStyle.secondary, row=1)
+    async def bouton_role(self, interaction: discord.Interaction, button):
+        self.selection = list(self.role_membres)
+        await interaction.response.edit_message(content=self.texte(), view=self)
+
+    @discord.ui.button(label="Moi aussi", emoji="🙋", style=discord.ButtonStyle.secondary, row=1)
+    async def bouton_moi(self, interaction: discord.Interaction, button):
+        if any(m.id == interaction.user.id for m in self.selection):
+            self.selection = [m for m in self.selection if m.id != interaction.user.id]
+        else:
+            self.selection.append(interaction.user)
+        await interaction.response.edit_message(content=self.texte(), view=self)
+
+    @discord.ui.button(label="Lancer", emoji="▶️", style=discord.ButtonStyle.success, row=2)
+    async def bouton_lancer(self, interaction: discord.Interaction, button):
+        n = len(self.selection)
+        if n < self.minj or (self.maxj and n > self.maxj):
+            bornes = f"entre {self.minj} et {self.maxj}" if self.maxj else f"au moins {self.minj}"
+            await interaction.response.send_message(f"⛔ Il faut {bornes} joueurs (tu en as {n}).", ephemeral=True)
+            return
+        self.lance = True
+        self.stop()
+        self.event.set()
+        await interaction.response.edit_message(content=f"✅ Lancement avec **{n} joueurs**… (pour arrêter : `/arreter_jeu`)", view=None)
+
+    @discord.ui.button(label="Annuler", emoji="❌", style=discord.ButtonStyle.danger, row=2)
+    async def bouton_annuler(self, interaction: discord.Interaction, button):
+        self.stop()
+        self.event.set()
+        await interaction.response.edit_message(content="❌ Lancement annulé.", view=None)
+
+
+async def jeu_choisir_joueurs(interaction, titre, prefill, role_membres, minj, maxj=None):
+    """Affiche au lanceur (message privé) le choix des joueurs. Renvoie la liste des membres, ou None (annulé / temps écoulé).
+    La réponse à l'interaction est utilisée ici : le jeu ne doit plus appeler interaction.response ensuite."""
+    vue = JoueursChoixView(interaction.user.id, titre, prefill, role_membres, minj, maxj)
+    await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
+    await vue.event.wait()
+    if not vue.lance:
+        return None
+    return list(vue.selection)
+
+
+# ==========================================================
+# 🕵️ CODENAMES FFA — ⚽ spécial foot (réservé aux orgas, commande cachée)
+# ==========================================================
+import time
+
+CODENAMES_UNITE = 60            # une "minute" de jeu, en secondes (modifiable pour les tests)
+CODENAMES_REPRISE_MIN = 60      # après un redémarrage du bot : temps minimum redonné pour la phase en cours (secondes)
+CODENAMES_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codenames_parties.json")
+CODENAMES_PARTIES = {}          # salon -> partie en cours (en mémoire, recopiée dans CODENAMES_FICHIER)
+CODENAMES_EMOJI = {"O": "🟥", "B": "⬜", "N": "⬛"}
+CODENAMES_NOMBRE_MAX = 8
+
+
+def codenames_score_agent(oranges: int, noirs: int) -> int:
+    """S_agent = 100 × 🟥 − (100 si un ⬛ a été cliqué)."""
+    return 100 * oranges - (100 if noirs > 0 else 0)
+
+
+def codenames_score_espion(resultats: list) -> int:
+    """S_espion = 2·moyenne(S_agents) − 50·⬜/n − 200·⬛/n, arrondi au supérieur.
+    `resultats` : liste de (S_agent, nb_blancs, nb_noirs), un tuple par devineur. n = nombre de devineurs."""
+    n = len(resultats)
+    if n == 0:
+        return 0
+    num = 2 * sum(r[0] for r in resultats) - 50 * sum(r[1] for r in resultats) - 200 * sum(r[2] for r in resultats)
+    return -((-num) // n)       # plafond exact, sans flottants
+
+
+def codenames_indice_erreur(indice: str, mots: list):
+    """Vérifie un indice selon les règles du Codenames (un seul mot, pas un mot de la grille ni une partie d'un mot de la grille).
+    Renvoie None si OK, sinon le message d'erreur."""
+    indice = indice.strip()
+    if not indice:
+        return "L'indice est vide."
+    if " " in indice or "\t" in indice or "\n" in indice:
+        return "L'indice doit être **un seul mot**."
+    if not re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿŒœ\-]+", indice):
+        return "L'indice ne doit contenir que des **lettres** (pas de chiffres, de ponctuation ni d'apostrophe)."
+    if len(indice) < 2:
+        return "L'indice est trop court."
+    ind = normaliser(indice).replace("-", "")
+    for mot in mots:
+        collé = re.sub(r"[\s\-'’]", "", normaliser(mot))
+        morceaux = [p for p in re.split(r"[\s\-'’]+", normaliser(mot)) if p]
+        if ind == collé or ind in morceaux:
+            return f"L'indice ne peut pas être un mot de la grille (**{mot}**)."
+        if len(ind) >= 3 and (
+            (len(collé) >= 3 and (ind in collé or collé in ind))
+            or any(len(p) >= 3 and (p in ind or ind in p) for p in morceaux)
+        ):
+            return f"L'indice ne peut pas contenir un mot de la grille, ni en faire partie (**{mot}**)."
+    return None
+
+
+async def codenames_gemini_indice(indice: str, mots: list):
+    """Contrôle facultatif par Gemini (même racine, indice de position/lettres, etc.). None = accepté ou Gemini indisponible."""
+    if not GEMINI_API_KEY:
+        return None
+    prompt = (
+        "Tu arbitres un Codenames (jeu de société) en français sur le thème du football.\n"
+        f"Mots de la grille de l'espion : {json.dumps(mots, ensure_ascii=False)}\n"
+        f"Indice proposé : {json.dumps(indice, ensure_ascii=False)}\n"
+        "Règles : l'indice doit être UN SEUL mot (les noms propres, y compris de joueurs ou de clubs, sont acceptés), "
+        "qui fait penser au sens des mots à faire deviner. Il est REFUSÉ s'il a la même racine ou est une forme dérivée "
+        "(pluriel, féminin, conjugaison, diminutif, traduction directe) d'un mot de la grille, s'il parle de la position "
+        "ou des lettres d'un mot (« premier », « 3e », « commence par »…), ou si ce n'est pas un vrai mot.\n"
+        "Réponds uniquement par un objet JSON {\"valide\": true ou false, \"raison\": \"courte explication en français\"}."
+    )
+    try:
+        data = await gemini_json(prompt, temperature=0)
+    except Exception as e:
+        print(f"⚠️ Vérification Gemini de l'indice impossible : {e}")
+        return None
+    if isinstance(data, dict) and data.get("valide") is False:
+        return str(data.get("raison") or "Indice refusé par l'arbitre.")[:250]
+    return None
+
+
+def codenames_charger_tout() -> dict:
+    try:
+        with open(CODENAMES_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def codenames_ecrire_tout(data: dict):
+    try:
+        tmp = CODENAMES_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, CODENAMES_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de sauvegarder la partie de Codenames : {e}")
+
+
+def codenames_oublier(channel_id: int):
+    """Supprime la sauvegarde de la partie d'un salon (partie finie, annulée ou arrêtée)."""
+    data = codenames_charger_tout()
+    if data.pop(str(channel_id), None) is not None:
+        codenames_ecrire_tout(data)
+
+
+class CodenamesPartie:
+    """État d'une partie de Codenames FFA. Recopié dans un fichier à chaque changement : elle survit à un redémarrage du bot."""
+    def __init__(self, channel, joueurs, grilles, t_indice, t_grille, lanceur_id):
+        self.channel = channel
+        self.joueurs = joueurs                          # liste de membres, dans l'ordre de jeu
+        self.grilles = {m.id: g for m, g in zip(joueurs, grilles)}
+        self.indices = {}                               # user_id -> (mot, nombre)
+        self.t_indice = t_indice
+        self.t_grille = t_grille
+        self.lanceur_id = lanceur_id
+        self.phase = "indices"                          # "indices" puis "jeu"
+        self.fin_indice = 0.0                           # échéance (time.time()) de la phase des indices
+        self.espions = []                               # ids des espions ayant envoyé un indice, dans l'ordre de jeu
+        self.rang = 0                                   # index (dans espions) de la grille en cours
+        self.tour = None                                # CodenamesTour en cours
+        self.tour_sauve = None                          # données d'un tour à reprendre après un redémarrage
+        self.ouvert = True                              # phase des indices ouverte ?
+        self.panel = None
+        self.panel_id = None
+        self.tous = asyncio.Event()
+        self.verrou = set()
+        self.totaux = {m.id: 0 for m in joueurs}
+
+    def texte_panel(self) -> str:
+        lignes = []
+        for m in self.joueurs:
+            lignes.append(f"{'✅' if m.id in self.indices else '⏳'} {m.display_name}")
+        return (f"✍️ **Indices reçus : {len(self.indices)}/{len(self.joueurs)}**\n" + "\n".join(lignes))
+
+    def vers_dict(self) -> dict:
+        tour = None
+        if self.tour is not None and not self.tour.clos:
+            tour = {"fin": self.tour.fin, "jouer_id": self.tour.jouer_id,
+                    "etats": {str(uid): {"revele": {str(i): c for i, c in e.revele.items()}, "fini": e.fini, "raison": e.raison}
+                              for uid, e in self.tour.etats.items()}}
+        elif self.tour_sauve is not None:
+            tour = self.tour_sauve
+        return {
+            "channel": self.channel.id, "guild": getattr(getattr(self.channel, "guild", None), "id", None),
+            "lanceur": self.lanceur_id, "joueurs": [m.id for m in self.joueurs],
+            "grilles": {str(uid): [mots, cols] for uid, (mots, cols) in self.grilles.items()},
+            "indices": {str(uid): [mot, nb] for uid, (mot, nb) in self.indices.items()},
+            "t_indice": self.t_indice, "t_grille": self.t_grille, "phase": self.phase, "fin_indice": self.fin_indice,
+            "panel_id": self.panel_id, "espions": self.espions, "rang": self.rang,
+            "totaux": {str(uid): pts for uid, pts in self.totaux.items()}, "tour": tour,
+        }
+
+    def sauver(self):
+        data = codenames_charger_tout()
+        data[str(self.channel.id)] = self.vers_dict()
+        codenames_ecrire_tout(data)
+
+    @classmethod
+    def depuis_dict(cls, channel, joueurs, d):
+        p = cls(channel, joueurs, [d["grilles"][str(m.id)] for m in joueurs], d["t_indice"], d["t_grille"], d["lanceur"])
+        p.indices = {int(uid): (v[0], v[1]) for uid, v in d["indices"].items()}
+        p.phase, p.fin_indice, p.panel_id = d["phase"], d["fin_indice"], d.get("panel_id")
+        p.espions, p.rang = list(d["espions"]), d["rang"]
+        p.totaux = {m.id: d["totaux"].get(str(m.id), 0) for m in joueurs}
+        p.tour_sauve = d.get("tour")
+        p.ouvert = (p.phase == "indices")
+        if len(p.indices) >= len(joueurs):
+            p.tous.set()
+        return p
+
+
+class CodenamesEtat:
+    """Progression d'un agent sur une grille."""
+    def __init__(self):
+        self.revele = {}        # index de la case -> 'O' / 'B' / 'N'
+        self.fini = False
+        self.raison = ""
+
+    def compte(self, c):
+        return sum(1 for v in self.revele.values() if v == c)
+
+
+class CodenamesTour:
+    """Une grille en cours de jeu (celle d'un espion)."""
+    def __init__(self, partie, espion, mots, couleurs, indice, nombre, fin):
+        self.partie = partie
+        self.espion = espion
+        self.mots = mots
+        self.couleurs = couleurs
+        self.indice = indice
+        self.nombre = nombre
+        self.fin = fin                                  # échéance (time.time())
+        self.jouer_id = None                            # id du message « Jouer cette grille »
+        self.agents = [m for m in partie.joueurs if m.id != espion.id]
+        self.etats = {}                                 # user_id -> CodenamesEtat
+        self.clos = False
+        self.evt = asyncio.Event()
+
+    def verifier_fin(self):
+        if all(m.id in self.etats and self.etats[m.id].fini for m in self.agents):
+            self.evt.set()
+
+    def sauver(self):
+        self.partie.sauver()
+
+
+def codenames_grille_texte(mots, couleurs, revele=None) -> str:
+    """Grille 4×4 en texte. Si `revele` est None : toutes les couleurs sont montrées (vue espion / résultat)."""
+    lignes = []
+    for r in range(4):
+        cases = []
+        for i in range(r * 4, r * 4 + 4):
+            if revele is None or i in revele:
+                cases.append(f"{CODENAMES_EMOJI[couleurs[i]]} {mots[i]}")
+            else:
+                cases.append(f"▫️ {mots[i]}")
+        lignes.append("  ·  ".join(cases))
+    return "\n".join(lignes)
+
+
+# ---------- Phase 1 : les indices ----------
+class CodenamesIndiceModal(discord.ui.Modal):
+    indice = discord.ui.TextInput(label="Ton indice (un seul mot)", max_length=30)
+    nombre = discord.ui.TextInput(label=f"Nombre de mots à faire deviner (1 à {CODENAMES_NOMBRE_MAX})", max_length=1)
+
+    def __init__(self, partie):
+        super().__init__(title="✍️ Ton indice")
+        self.partie = partie
+
+    async def on_submit(self, interaction: discord.Interaction):
+        p = self.partie
+        uid = interaction.user.id
+        if not p.ouvert:
+            await interaction.response.send_message("⏰ Le temps pour envoyer les indices est écoulé.", ephemeral=True)
+            return
+        if uid not in p.grilles:
+            await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
+            return
+        if uid in p.indices or uid in p.verrou:
+            await interaction.response.send_message("⛔ Ton indice est déjà envoyé : il est **définitif**.", ephemeral=True)
+            return
+        mot = str(self.indice.value).strip()
+        try:
+            nb = int(str(self.nombre.value).strip())
+        except ValueError:
+            nb = 0
+        if not 1 <= nb <= CODENAMES_NOMBRE_MAX:
+            await interaction.response.send_message(
+                f"❌ Le nombre doit être un entier entre 1 et {CODENAMES_NOMBRE_MAX}. Réessaie.", ephemeral=True)
+            return
+        mots, _ = p.grilles[uid]
+        erreur = codenames_indice_erreur(mot, mots)
+        if erreur:
+            await interaction.response.send_message(f"❌ {erreur} Réessaie.", ephemeral=True)
+            return
+
+        p.verrou.add(uid)
+        try:
+            await interaction.response.defer(ephemeral=True)
+            refus = await codenames_gemini_indice(mot, mots)
+            if refus:
+                await interaction.followup.send(f"❌ Indice refusé : {refus} Réessaie.", ephemeral=True)
+                return
+            if not p.ouvert:
+                await interaction.followup.send("⏰ Le temps est écoulé, ton indice n'a pas été pris en compte.", ephemeral=True)
+                return
+            p.indices[uid] = (mot, nb)
+        finally:
+            p.verrou.discard(uid)
+        p.sauver()
+        await interaction.followup.send(f"✅ Indice enregistré : **{mot.upper()} — {nb}**. Il est définitif.", ephemeral=True)
+        try:
+            if p.panel is not None:
+                await p.panel.edit(content=p.texte_panel())
+        except discord.HTTPException:
+            pass
+        if len(p.indices) >= len(p.joueurs):
+            p.tous.set()
+
+
+def codenames_partie_de(interaction):
+    return CODENAMES_PARTIES.get(interaction.channel.id) if interaction.channel else None
+
+
+class CodenamesPanel(View):
+    """Panneau persistant (survit à un redémarrage) : la partie est retrouvée grâce au salon."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Ma grille", emoji="🗂️", style=discord.ButtonStyle.primary, custom_id="codenames:grille")
+    async def bouton_grille(self, interaction: discord.Interaction, button):
+        p = codenames_partie_de(interaction)
+        if p is None:
+            await interaction.response.send_message("ℹ️ Cette partie n'existe plus.", ephemeral=True)
+            return
+        if interaction.user.id not in p.grilles:
+            await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
+            return
+        mots, couleurs = p.grilles[interaction.user.id]
+        await interaction.response.send_message(
+            "🗂️ **Ta grille** (toi seul la vois)\n"
+            "🟥 = à faire deviner (8) · ⬜ = blanc (5) · ⬛ = noir (3, à éviter absolument !)\n\n"
+            + codenames_grille_texte(mots, couleurs),
+            ephemeral=True)
+
+    @discord.ui.button(label="Envoyer mon indice", emoji="✍️", style=discord.ButtonStyle.success, custom_id="codenames:indice")
+    async def bouton_indice(self, interaction: discord.Interaction, button):
+        p = codenames_partie_de(interaction)
+        if p is None:
+            await interaction.response.send_message("ℹ️ Cette partie n'existe plus.", ephemeral=True)
+            return
+        if interaction.user.id not in p.grilles:
+            await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
+            return
+        if not p.ouvert:
+            await interaction.response.send_message("⏰ Le temps pour envoyer les indices est écoulé.", ephemeral=True)
+            return
+        if interaction.user.id in p.indices:
+            await interaction.response.send_message("⛔ Ton indice est déjà envoyé : il est **définitif**.", ephemeral=True)
+            return
+        await interaction.response.send_modal(CodenamesIndiceModal(p))
+
+
+# ---------- Phase 2 : les grilles jouées une par une ----------
+class CodenamesGrilleView(View):
+    """La grille privée (éphémère) d'un agent : 16 boutons, chaque clic est révélé tout de suite, rien qu'à lui."""
+    def __init__(self, tour, agent_id):
+        super().__init__(timeout=None)
+        self.tour = tour
+        self.agent_id = agent_id
+        self.etat = tour.etats[agent_id]
+        self.construire()
+
+    def construire(self):
+        self.clear_items()
+        etat = self.etat
+        for i, mot in enumerate(self.tour.mots):
+            if i in etat.revele:
+                couleur = etat.revele[i]
+                style = {"O": discord.ButtonStyle.danger, "B": discord.ButtonStyle.secondary, "N": discord.ButtonStyle.primary}[couleur]
+                bouton = Button(label=mot, style=style, emoji=CODENAMES_EMOJI[couleur], row=i // 4, disabled=True)
+            else:
+                bouton = Button(label=mot, style=discord.ButtonStyle.secondary, row=i // 4, disabled=etat.fini)
+                bouton.callback = self.faire_callback(i)
+            self.add_item(bouton)
+        arret = Button(label="Terminer mon tour", emoji="✋", style=discord.ButtonStyle.success, row=4, disabled=etat.fini)
+        arret.callback = self.terminer
+        self.add_item(arret)
+
+    def faire_callback(self, i):
+        async def cb(interaction: discord.Interaction):
+            await self.cliquer(interaction, i)
+        return cb
+
+    def texte(self) -> str:
+        t, e = self.tour, self.etat
+        o, b, n = e.compte("O"), e.compte("B"), e.compte("N")
+        entete = (f"🎯 Grille de **{self.tour.espion.display_name}** — indice : **{t.indice.upper()} — {t.nombre}**\n"
+                  f"Trouve **{t.nombre}** mot(s) 🟥. Chaque clic est révélé **uniquement à toi**.\n"
+                  f"🟥 {o}/{t.nombre} · ⬜ {b}/2 · ⬛ {n}/1")
+        if e.fini:
+            return entete + f"\n\n🏁 **Ton tour est terminé** — {e.raison}"
+        if b == 1:
+            return entete + "\n\n⚠️ Un mot blanc ! C'est ta **seconde chance** : un deuxième blanc et ton tour s'arrête."
+        return entete
+
+    async def cliquer(self, interaction: discord.Interaction, i: int):
+        t, e = self.tour, self.etat
+        if t.clos or e.fini:
+            await interaction.response.send_message("⏰ Cette grille est terminée pour toi.", ephemeral=True)
+            return
+        if i in e.revele:
+            await interaction.response.defer()
+            return
+        couleur = t.couleurs[i]
+        e.revele[i] = couleur
+        if e.compte("O") >= t.nombre:
+            e.fini, e.raison = True, "tu as trouvé tous les mots demandés ✅"
+        elif e.compte("N") >= 1:
+            e.fini, e.raison = True, "mot noir ⬛"
+        elif e.compte("B") >= 2:
+            e.fini, e.raison = True, "deux mots blancs ⬜"
+        self.construire()
+        t.sauver()
+        await interaction.response.edit_message(content=self.texte(), view=self)
+        if e.fini:
+            t.verifier_fin()
+
+    async def terminer(self, interaction: discord.Interaction):
+        t, e = self.tour, self.etat
+        if t.clos or e.fini:
+            await interaction.response.send_message("⏰ Cette grille est terminée pour toi.", ephemeral=True)
+            return
+        e.fini, e.raison = True, "tu t'es arrêté volontairement ✋"
+        self.construire()
+        t.sauver()
+        await interaction.response.edit_message(content=self.texte(), view=self)
+        t.verifier_fin()
+
+
+class CodenamesJouerView(View):
+    """Bouton « Jouer cette grille » persistant : la grille en cours est retrouvée grâce au salon."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Jouer cette grille", emoji="🎮", style=discord.ButtonStyle.success, custom_id="codenames:jouer")
+    async def bouton_jouer(self, interaction: discord.Interaction, button):
+        p = codenames_partie_de(interaction)
+        t = p.tour if p else None
+        if p is None or t is None or t.clos or getattr(interaction.message, "id", None) != t.jouer_id:
+            await interaction.response.send_message("⏰ Cette grille est terminée.", ephemeral=True)
+            return
+        uid = interaction.user.id
+        if uid == t.espion.id:
+            await interaction.response.send_message("🕵️ C'est **ta** grille : tu es l'espion, tu ne peux pas la jouer.", ephemeral=True)
+            return
+        if uid not in p.grilles:
+            await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
+            return
+        if uid not in t.etats:
+            t.etats[uid] = CodenamesEtat()
+            t.sauver()
+        vue = CodenamesGrilleView(t, uid)
+        await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
+
+
+def codenames_resultat_embed(tour, resultats, score_espion, rang, total):
+    """Embed public affiché une fois la grille terminée."""
+    lignes = []
+    for m in tour.agents:
+        r = resultats.get(m.id)
+        if r is None:
+            lignes.append(f"💤 {m.display_name} — n'a pas joué")
+        else:
+            s, o, b, n = r
+            lignes.append(f"{'💥' if n else '🎯'} {m.display_name} — 🟥 {o} · ⬜ {b} · ⬛ {n} → **{s}** pt(s)")
+    embed = discord.Embed(
+        title=f"🕵️ Grille {rang}/{total} — {tour.espion.display_name} · « {tour.indice.upper()} — {tour.nombre} »",
+        description=codenames_grille_texte(tour.mots, tour.couleurs),
+        color=discord.Color.orange())
+    embed.add_field(name="Agents", value="\n".join(lignes) or "—", inline=False)
+    embed.add_field(name="Espion", value=f"{tour.espion.display_name} : **{score_espion}** pt(s)", inline=False)
+    return embed
+
+
+async def codenames_jouer_grille(partie, espion, rang, total):
+    """Joue la grille d'un espion. Si `partie.tour_sauve` existe, on reprend un tour interrompu par un redémarrage."""
+    mots, couleurs = partie.grilles[espion.id]
+    indice, nombre = partie.indices[espion.id]
+    sauve, partie.tour_sauve = partie.tour_sauve, None
+    tour = CodenamesTour(partie, espion, mots, couleurs, indice, nombre,
+                         sauve["fin"] if sauve else time.time() + partie.t_grille * CODENAMES_UNITE)
+    msg = None
+    if sauve:
+        for uid, d in sauve["etats"].items():
+            e = CodenamesEtat()
+            e.revele = {int(i): c for i, c in d["revele"].items()}
+            e.fini, e.raison = d["fini"], d["raison"]
+            tour.etats[int(uid)] = e
+        tour.jouer_id = sauve["jouer_id"]
+        try:
+            msg = await partie.channel.fetch_message(sauve["jouer_id"])
+        except Exception:
+            msg = None
+    partie.tour = tour
+    pings = " ".join(m.mention for m in tour.agents)
+    if msg is None:
+        msg = await partie.channel.send(
+            f"🎯 **Grille {rang}/{total}** — espion : {espion.mention}\n"
+            f"Indice : **{indice.upper()} — {nombre}**\n"
+            f"{pings}\n"
+            f"Agents : cliquez sur **Jouer cette grille**, la grille s'ouvre **en privé**. "
+            f"Vous avez **{partie.t_grille} min**.",
+            view=CodenamesJouerView())
+        tour.jouer_id = msg.id
+    else:
+        await partie.channel.send(f"♻️ La grille {rang}/{total} reprend : {pings}\n"
+                                  f"Indice : **{indice.upper()} — {nombre}** · clique à nouveau sur **Jouer cette grille** pour retrouver ta grille.")
+        tour.fin = max(tour.fin, time.time() + CODENAMES_REPRISE_MIN)
+    tour.verifier_fin()
+    partie.sauver()
+
+    try:
+        await asyncio.wait_for(tour.evt.wait(), timeout=max(0.0, tour.fin - time.time()))
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        tour.clos = True
+    for e in tour.etats.values():
+        if not e.fini:
+            e.fini, e.raison = True, "le temps est écoulé ⏰"
+    try:
+        await msg.edit(view=None)
+    except discord.HTTPException:
+        pass
+
+    resultats = {}
+    for uid, e in tour.etats.items():
+        o, b, n = e.compte("O"), e.compte("B"), e.compte("N")
+        resultats[uid] = (codenames_score_agent(o, n), o, b, n)
+        partie.totaux[uid] += resultats[uid][0]
+    score_espion = codenames_score_espion([(s, b, n) for (s, o, b, n) in resultats.values()])
+    partie.totaux[espion.id] += score_espion
+    partie.tour = None
+    partie.rang = rang                                  # prochaine grille à jouer (rang = numéro de celle-ci, 1..n)
+    partie.sauver()
+    await partie.channel.send(embed=codenames_resultat_embed(tour, resultats, score_espion, rang, total))
+
+
+async def codenames_derouler(partie, reprise=False):
+    """Déroule (ou reprend) toute la partie, de la phase des indices au classement final."""
+    channel = partie.channel
+    joueurs = partie.joueurs
+    pings = " ".join(m.mention for m in joueurs)
+
+    if partie.phase == "indices":
+        if reprise:
+            partie.fin_indice = max(partie.fin_indice, time.time() + CODENAMES_REPRISE_MIN)
+            partie.sauver()
+        partie.ouvert = True
+        while not partie.tous.is_set():
+            reste = partie.fin_indice - time.time()
+            if reste <= 0:
+                break
+            try:
+                if reste > 60:
+                    await asyncio.wait_for(partie.tous.wait(), timeout=reste - 60)
+                else:
+                    await asyncio.wait_for(partie.tous.wait(), timeout=reste)
+            except asyncio.TimeoutError:
+                if reste > 60:
+                    manquants = [m.mention for m in joueurs if m.id not in partie.indices]
+                    await channel.send(f"⏰ **Plus qu'1 minute** pour envoyer ton indice : {' '.join(manquants)}")
+                    partie.fin_indice = min(partie.fin_indice, time.time() + 60)
+        partie.ouvert = False
+        try:
+            if partie.panel is not None:
+                await partie.panel.edit(content=partie.texte_panel(), view=None)
+        except discord.HTTPException:
+            pass
+
+        espions = [m for m in joueurs if m.id in partie.indices]
+        absents = [m for m in joueurs if m.id not in partie.indices]
+        if len(espions) < 2:
+            await channel.send("😕 Pas assez d'indices reçus : la partie est annulée.")
+            codenames_oublier(channel.id)
+            return
+        if absents:
+            await channel.send("⚠️ Pas d'indice de la part de " + ", ".join(m.mention for m in absents) +
+                               " : leur grille ne sera pas jouée (0 point en tant qu'espion).")
+        partie.espions = [m.id for m in espions]
+        partie.phase, partie.rang = "jeu", 0
+        partie.sauver()
+        await channel.send(f"🎬 **C'est parti, on commence à jouer !** {len(espions)} grille(s) à jouer.\n{pings}")
+
+    # --- phase 2 : les grilles une par une ---
+    par_id = {m.id: m for m in joueurs}
+    total = len(partie.espions)
+    premiere = True
+    while partie.rang < total:
+        if not (reprise and premiere and partie.tour_sauve):
+            await asyncio.sleep(3)
+        premiere = False
+        await codenames_jouer_grille(partie, par_id[partie.espions[partie.rang]], partie.rang + 1, total)
+
+    # --- classement final ---
+    medailles = ["🥇", "🥈", "🥉"]
+    classement = sorted(partie.totaux.items(), key=lambda x: x[1], reverse=True)
+    lignes = [f"{medailles[i] if i < 3 else '▫️'} {par_id[uid].mention} — **{pts}** pt(s)" for i, (uid, pts) in enumerate(classement)]
+    await channel.send(embed=discord.Embed(
+        title="🏆 Classement final — Codenames foot",
+        description="Total = score d'espion + scores d'agent sur les grilles des autres.\n\n" + "\n".join(lignes),
+        color=discord.Color.gold()))
+    codenames_oublier(channel.id)
+
+
+async def codenames_executer(partie, reprise=False):
+    channel = partie.channel
+    CODENAMES_PARTIES[channel.id] = partie
+    try:
+        await codenames_derouler(partie, reprise)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : un redémarrage du bot interrompt la tâche et la partie doit pouvoir reprendre)
+        partie.ouvert = False
+        if CODENAMES_PARTIES.get(channel.id) is partie:
+            CODENAMES_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+_codenames_reprise_faite = False
+
+
+async def codenames_reprendre(bot_instance):
+    """Au démarrage du bot : relance les parties de Codenames qui étaient en cours."""
+    global _codenames_reprise_faite
+    if _codenames_reprise_faite:
+        return
+    _codenames_reprise_faite = True
+    for cid, d in list(codenames_charger_tout().items()):
+        try:
+            channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
+            joueurs = []
+            for uid in d["joueurs"]:
+                m = channel.guild.get_member(uid)
+                if m is None:
+                    try:
+                        m = await channel.guild.fetch_member(uid)
+                    except Exception:
+                        m = None
+                if m is not None:
+                    joueurs.append(m)
+            if len(joueurs) < 3 or len(joueurs) != len(d["joueurs"]):
+                raise RuntimeError("joueurs introuvables")
+            partie = CodenamesPartie.depuis_dict(channel, joueurs, d)
+            if d.get("panel_id"):
+                try:
+                    partie.panel = await channel.fetch_message(d["panel_id"])
+                except Exception:
+                    partie.panel = None
+        except Exception as e:
+            print(f"⚠️ Partie de Codenames non reprise (salon {cid}) : {e}")
+            codenames_oublier(int(cid))
+            continue
+        if channel.id in parties_en_cours:
+            continue
+        parties_en_cours.add(channel.id)
+        try:
+            await channel.send("♻️ **Le bot a redémarré : la partie reprend là où elle en était.**\n" + " ".join(m.mention for m in joueurs))
+        except discord.HTTPException:
+            pass
+        tache = asyncio.create_task(codenames_executer(partie, reprise=True))
+        parties_taches[channel.id] = (tache, d["lanceur"])
+        print(f"♻️ Codenames repris dans le salon {cid}")
+
+
+@bot.tree.command(name="codenames", description="Codenames foot (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(
+    role="Rôle proposé par défaut comme joueurs (défaut : les candidats) — tu pourras modifier la liste",
+    temps_indice="Minutes laissées à chaque espion pour envoyer son indice (défaut : 5)",
+    temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)"
+)
+async def slash_codenames(
+    interaction: discord.Interaction,
+    role: discord.Role = None,
+    temps_indice: app_commands.Range[int, 1, 30] = 5,
+    temps_grille: app_commands.Range[int, 1, 15] = 2
+):
+    # Commande réservée aux orgas : aux autres on ne dévoile rien.
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+
+    guild = interaction.guild
+    role = role or guild.get_role(CANDIDAT_ROLE_ID)
+    prefill = [m for m in (role.members if role else []) if not m.bot]
+    if not await reserver_salon(interaction):
+        return
+
+    channel = interaction.channel
+    partie = None
+    try:
+        # c'est le lanceur qui choisit les joueurs (par défaut : les membres du rôle)
+        joueurs = await jeu_choisir_joueurs(interaction, "🕵️ **Codenames foot**", prefill, prefill, 3)
+        if joueurs is None:
+            return
+        random.shuffle(joueurs)
+        grilles = codenames_tirer_grilles(len(joueurs))
+        partie = CodenamesPartie(channel, joueurs, grilles, temps_indice, temps_grille, interaction.user.id)
+        partie.fin_indice = time.time() + temps_indice * CODENAMES_UNITE
+        CODENAMES_PARTIES[channel.id] = partie
+
+        ordre = "\n".join(f"{i}. {m.display_name}" for i, m in enumerate(joueurs, 1))
+        partie.panel = await channel.send(
+            f"⚽🕵️ **CODENAMES FOOT — chacun pour soi**\n"
+            f"{' '.join(m.mention for m in joueurs)}\n\n"
+            "Chaque joueur a **sa propre grille** de 16 mots de foot : **8 🟥** à faire deviner, **5 ⬜** blancs, **3 ⬛** noirs.\n"
+            "1️⃣ Clique sur **Ma grille** pour la voir (toi seul), puis sur **Envoyer mon indice** : "
+            "**un seul mot + un nombre** (comme au Codenames : pas un mot de la grille ni une partie d'un mot de la grille). "
+            "L'indice est **définitif**.\n"
+            "2️⃣ Quand tout le monde a envoyé le sien, les grilles sont jouées **une par une**, dans cet ordre :\n"
+            f"{ordre}\n"
+            "3️⃣ Sur la grille des autres, tu joues **seul et en privé** : un mot cliqué est révélé tout de suite, rien qu'à toi. "
+            "N'importe quel mot 🟥 compte. Ton tour s'arrête quand tu as trouvé le **nombre** de 🟥 de l'indice, "
+            "au **2e ⬜** (le 1er est une seconde chance) ou au **1er ⬛**.\n"
+            f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n\n"
+            + partie.texte_panel(),
+            view=CodenamesPanel())
+        partie.panel_id = partie.panel.id
+        partie.sauver()
+        await codenames_derouler(partie)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : si le bot redémarre, la partie reprend)
+        if partie is not None:
+            partie.ouvert = False
+        if partie is not None and CODENAMES_PARTIES.get(channel.id) is partie:
+            CODENAMES_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+@bot.tree.command(name="arreter_jeu", description="🛑 Arrête la partie en cours dans ce salon (lanceur ou orga)")
+async def slash_arreter_jeu(interaction: discord.Interaction):
+    channel = interaction.channel
+    if channel.id not in parties_en_cours:
+        await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon.", ephemeral=True)
+        return
+    tache, lanceur = parties_taches.get(channel.id, (None, None))
+    if interaction.user.id != lanceur and not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Seul celui qui a lancé la partie (ou un orga) peut l'arrêter.", ephemeral=True)
+        return
+    sqt = SQT_PARTIES.get(channel.id)
+    if sqt is not None:                                 # Squaretwist : on retire les boutons et on efface la sauvegarde
+        for msg in (sqt.msg_indices, sqt.msg_plateau):
+            try:
+                if msg is not None:
+                    await msg.edit(view=None)
+            except discord.HTTPException:
+                pass
+        sqt_oublier(channel.id)
+    codenames_oublier(channel.id)                       # partie arrêtée volontairement : elle ne doit pas reprendre au prochain démarrage
+    partie = CODENAMES_PARTIES.pop(channel.id, None)
+    if partie is not None:
+        partie.ouvert = False
+        if partie.tour is not None:
+            partie.tour.clos = True
+    if tache is not None and not tache.done():
+        tache.cancel()
+    parties_en_cours.discard(channel.id)
+    parties_taches.pop(channel.id, None)
+    await interaction.response.send_message("🛑 La partie a été arrêtée.")
+
+
+# ==========================================================
+# 🔲 SQUARETWIST — jeu coopératif (n'importe qui peut le lancer)
+# ==========================================================
+SQT_LARGEUR = 23                     # largeur d'une carte à l'affichage (mots de 9 lettres maximum)
+SQT_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "squaretwist_parties.json")
+SQT_PARTIES = {}                     # salon -> partie en cours
+SQT_CELLULES = ["haut-gauche", "haut-droite", "bas-gauche", "bas-droite", "côté 1", "côté 2"]
+# Les 4 faces extérieures du carré, dans le sens horaire : (cellule A, côté A, cellule B, côté B, nom).
+# Côtés d'une carte : 0=Nord 1=Est 2=Sud 3=Ouest. Chaque indice relie les DEUX mots qui sont sur la même face du carré.
+SQT_PAIRES = [(0, 0, 1, 0, "haut"), (1, 1, 3, 1, "droite"), (2, 2, 3, 2, "bas"), (0, 3, 2, 3, "gauche")]
+SQT_MARQUES = ["⬆️", "➡️", "⬇️", "⬅️"]
+SQT_ETIQUETTES = "ABCDE"
+
+try:                                                  # rendu en image si Pillow est installé, sinon rendu texte
+    from PIL import Image, ImageDraw, ImageFont
+    SQT_PIL = True
+except ImportError:
+    SQT_PIL = False
+
+SQT_EXTRA = """
+Chaussure, Gazon, Sueur, Victoire, Larmes, Fête, Klaxon, Drapeau, Foule, Rêve, Espoir, Pression, Bagarre, Boue, Neige, Pluie,
+Soleil, Café, Pizza, Frites, Bière, Merguez, Radio, Télé, Écran, Casque, Micro, Pari, Stress, Joie, Colère, Héros, Champion,
+Roi, Prince, Lion, Aigle, Coq, Diable, Ange, Fusée, Éclair, Tempête, Feu, Glace, Muraille, Mur, Pont, Tour, Clocher, Cathédrale,
+Montagne, Désert, Océan, Port, Bateau, Train, Avion, Bus, Valise, Passeport, Argent, Or, Argent, Bronze, Médaille, Trophée,
+Couronne, Épée, Bouclier, Armure, Chevalier, Pirate, Sorcier, Magie, Secret, Mystère, Piège, Tricherie, Honneur, Respect
+"""
+
+
+def _sqt_base():
+    base, vus = [], set()
+    for brut in (CODENAMES_TXT + "," + SQT_EXTRA).replace("\n", " ").split(","):
+        mot = " ".join(brut.split())
+        cle = normaliser(mot)
+        if mot and " " not in mot and "-" not in mot and "'" not in mot and len(mot) <= 9 and cle not in vus:
+            vus.add(cle)
+            base.append(mot)
+    return base
+
+
+SQT_BASE = _sqt_base()
+
+
+# ---------- logique pure ----------
+def sqt_mot(cartes, entree, cote):
+    """Mot visible sur le côté `cote` (0=N 1=E 2=S 3=O) d'une carte posée avec une rotation (quarts de tour horaires)."""
+    carte, rot = entree
+    return cartes[carte][(cote - rot) % 4]
+
+
+def sqt_roles(p) -> dict:
+    """Rôles du carré en cours : rotations / positions / validation. Ils tournent d'un carré à l'autre.
+    Avec 3 joueurs un solveur cumule 2 rôles, avec 2 joueurs le seul solveur cumule les 3. L'hôte peut prendre la main."""
+    auteur = p.joueurs[p.k]
+    if p.main_hote and p.hote_id != auteur.id:
+        return {"rot": p.hote_id, "pos": p.hote_id, "val": p.hote_id}
+    solveurs = [m for m in p.joueurs if m.id != auteur.id]
+    n = len(solveurs)
+    return {"rot": solveurs[p.k % n].id, "pos": solveurs[(p.k + 1) % n].id, "val": solveurs[(p.k + 2) % n].id}
+
+
+def sqt_pivoter(slots, sens):
+    """Pivote le carré entier d'un quart de tour (sens=+1 horaire, -1 anti-horaire) : les 4 cartes changent de place ET tournent."""
+    cw = {0: 1, 1: 3, 3: 2, 2: 0}
+    mv = cw if sens > 0 else {v: k for k, v in cw.items()}
+    nouv = list(slots)
+    for c in range(4):
+        e = slots[c]
+        nouv[mv[c]] = None if e is None else [e[0], (e[1] + sens) % 4]
+    return nouv
+
+
+def sqt_verts(sol, slots) -> list:
+    """Pour chacune des 4 cellules : True (vert) si c'est la bonne carte avec la bonne rotation."""
+    return [bool(slots[c] is not None and slots[c][0] == sol[c][0] and slots[c][1] % 4 == sol[c][1]) for c in range(4)]
+
+
+def sqt_melanger(sol):
+    """Position de départ des solveurs : 5 cartes mélangées (4 dans le carré, 1 sur le côté, 1 emplacement vide), rotations au hasard."""
+    while True:
+        ordre = list(range(5))
+        random.shuffle(ordre)
+        slots = [[ordre[i], random.randint(0, 3)] for i in range(5)] + [None]
+        if not all(sqt_verts(sol, slots)):
+            return slots
+
+
+def sqt_generer(joueurs):
+    """Pour chaque joueur : 5 cartes de 4 mots (20 mots, jamais répétés dans la partie), le carré de l'auteur et les étiquettes."""
+    mots = random.sample(SQT_BASE, 20 * len(joueurs))
+    donnees = {}
+    for i, m in enumerate(joueurs):
+        cartes = [mots[i * 20 + c * 4: i * 20 + c * 4 + 4] for c in range(5)]
+        sol = [[c, random.randint(0, 3)] for c in range(4)]          # case c du carré = carte c, avec une rotation
+        lettres = list(SQT_ETIQUETTES)
+        random.shuffle(lettres)
+        donnees[m.id] = {"cartes": cartes, "sol": sol, "labels": lettres}
+    return donnees
+
+
+def sqt_indice_erreur(indice, cartes):
+    """Même règle que Codenames : un seul mot, ni un mot des cartes, ni une partie d'un mot des cartes."""
+    tous = [mot for carte in cartes for mot in carte]
+    return codenames_indice_erreur(indice, tous)
+
+
+# ---------- affichage ----------
+def sqt_carte_lignes(cartes, entree, lettre, jeton=None):
+    """3 lignes de SQT_LARGEUR caractères pour une carte (rendu texte de secours)."""
+    L = SQT_LARGEUR
+    if entree is None:
+        return [" " * L, "(vide)".center(L), " " * L]
+    n, e, s, o = (sqt_mot(cartes, entree, k) for k in range(4))
+    jeton = jeton or f"[{lettre}]"
+    return [n.center(L), f"{o:>9} {jeton} {e:<9}", s.center(L)]
+
+
+def sqt_bloc_carre(cartes, labels, entrees, jetons=None, indices=None):
+    """Rendu texte de secours : le carré 2×2 avec les 4 indices autour (haut, bas, gauche, droite)."""
+    L = SQT_LARGEUR
+    larg = 2 * L + 5
+    cell = []
+    for c in range(4):
+        e = entrees[c]
+        lettre = labels[e[0]] if e is not None else " "
+        cell.append(sqt_carte_lignes(cartes, e, lettre, (jetons or {}).get(c)))
+    ind = [(indices[k] if indices and indices[k] else "…").upper() for k in range(4)]
+    lignes = [f"⬆ {ind[0]} ⬆".center(larg)]
+    for rang, (a, b) in enumerate(((0, 1), (2, 3))):
+        lignes += [cell[a][i] + "     " + cell[b][i] for i in range(3)]
+        if rang == 0:
+            g, d = f"⬅ {ind[3]}"[:24], f"{ind[1]} ➡"[:24]
+            lignes.append(g + " " * max(1, larg - len(g) - len(d)) + d)
+    lignes.append(f"⬇ {ind[2]} ⬇".center(larg))
+    return "\n".join(l.rstrip() for l in lignes)
+
+
+def sqt_bloc_cote(cartes, labels, entrees):
+    a = sqt_carte_lignes(cartes, entrees[0], labels[entrees[0][0]] if entrees[0] else " ")
+    b = sqt_carte_lignes(cartes, entrees[1], labels[entrees[1][0]] if entrees[1] else " ")
+    return "\n".join((a[i] + "     " + b[i]).rstrip() for i in range(3))
+
+
+def sqt_mots_jonction(cartes, entrees, k):
+    """Les deux mots qui sont sur la face k du carré (haut / droite / bas / gauche) : l'indice k doit les relier."""
+    ca, sa, cb, sb, _ = SQT_PAIRES[k]
+    return sqt_mot(cartes, entrees[ca], sa), sqt_mot(cartes, entrees[cb], sb)
+
+
+# ---------- rendu en image (Pillow) ----------
+SQT_COULEUR_FOND = (30, 31, 34)
+SQT_COULEUR_CARTE = (49, 51, 56)
+SQT_COULEURS_FACES = [(255, 159, 67), (87, 214, 125), (88, 166, 255), (255, 121, 198)]      # haut, droite, bas, gauche
+SQT_COULEURS_LETTRES = {"A": (237, 66, 69), "B": (88, 101, 242), "C": (59, 165, 93), "D": (250, 166, 26), "E": (155, 89, 182)}
+SQT_POLICES = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+               "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+               "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "arialbd.ttf", "Arial Bold.ttf"]
+_sqt_polices = {}
+
+
+def sqt_police(taille):
+    taille = max(8, int(taille))
+    if taille not in _sqt_polices:
+        police = None
+        for chemin in SQT_POLICES:
+            try:
+                police = ImageFont.truetype(chemin, taille)
+                break
+            except OSError:
+                continue
+        if police is None:
+            try:
+                police = ImageFont.load_default(size=taille)
+            except TypeError:
+                police = ImageFont.load_default()
+        _sqt_polices[taille] = police
+    return _sqt_polices[taille]
+
+
+def sqt_texte_ajuste(d, xy, texte, taille, largeur_max, couleur, ancre="mm"):
+    """Écrit un texte en réduisant la police jusqu'à ce qu'il tienne dans `largeur_max`."""
+    while taille > 9 and d.textlength(texte, font=sqt_police(taille)) > largeur_max:
+        taille -= 1
+    d.text(xy, texte, font=sqt_police(taille), fill=couleur, anchor=ancre)
+
+
+def sqt_dessiner_carte(d, x, y, t, cartes, entree, lettre, faces=None, bordure=None, marque=None, selection=False):
+    """Une carte : fond arrondi, 4 mots (un par côté), pastille de lettre au centre.
+    faces : {côté_de_la_carte: couleur} pour les mots situés sur une face extérieure du carré."""
+    fond = SQT_COULEUR_CARTE
+    if entree is None:
+        # emplacement vide : contour pointillé
+        d.rounded_rectangle([x, y, x + t, y + t], radius=int(t * 0.08), fill=(38, 39, 43))
+        pas = max(8, t // 14)
+        for i in range(0, t, pas * 2):
+            for (a, b, c, e) in ((x + i, y, x + min(i + pas, t), y), (x + i, y + t, x + min(i + pas, t), y + t),
+                                 (x, y + i, x, y + min(i + pas, t)), (x + t, y + i, x + t, y + min(i + pas, t))):
+                d.line([a, b, c, e], fill=(110, 114, 122), width=3)
+        d.text((x + t / 2, y + t / 2), "vide", font=sqt_police(t * 0.09), fill=(110, 114, 122), anchor="mm")
+        if selection:
+            d.rounded_rectangle([x - 4, y - 4, x + t + 4, y + t + 4], radius=int(t * 0.1), outline=(255, 221, 0), width=6)
+        return
+    couleur = bordure or SQT_COULEURS_LETTRES[lettre]
+    d.rounded_rectangle([x, y, x + t, y + t], radius=int(t * 0.08), fill=fond, outline=couleur, width=max(3, t // 70))
+    mots = [sqt_mot(cartes, entree, k) for k in range(4)]
+    marge = t * 0.05
+    taille = t * 0.075
+    for k, mot in enumerate(mots):
+        col = (faces or {}).get(k, (190, 194, 201))
+        gras = taille * (1.15 if k in (faces or {}) else 1.0)
+        if k == 0:
+            sqt_texte_ajuste(d, (x + t / 2, y + t * 0.12), mot, gras, t * 0.62, col)
+        elif k == 2:
+            sqt_texte_ajuste(d, (x + t / 2, y + t - t * 0.12), mot, gras, t * 0.62, col)
+        elif k == 3:
+            sqt_texte_ajuste(d, (x + marge * 1.4, y + t / 2), mot, gras, t * 0.30, col, "lm")
+        else:
+            sqt_texte_ajuste(d, (x + t - marge * 1.4, y + t / 2), mot, gras, t * 0.30, col, "rm")
+    # pastille de lettre au centre
+    r = t * 0.085
+    d.ellipse([x + t / 2 - r, y + t / 2 - r, x + t / 2 + r, y + t / 2 + r], fill=SQT_COULEURS_LETTRES[lettre])
+    d.text((x + t / 2, y + t / 2), lettre, font=sqt_police(r * 1.2), fill=(255, 255, 255), anchor="mm")
+    if marque is not None:                                      # débrief : ✓ vert / ✗ orange dessinés à la main (pas de glyphe)
+        cx, cy, q = x + t - t * 0.09, y + t * 0.09, t * 0.06
+        d.ellipse([cx - q * 1.6, cy - q * 1.6, cx + q * 1.6, cy + q * 1.6], fill=(59, 165, 93) if marque else (240, 136, 62))
+        if marque:
+            d.line([cx - q, cy, cx - q * 0.25, cy + q * 0.8, cx + q, cy - q * 0.8], fill=(255, 255, 255), width=max(3, int(t * 0.014)))
+        else:
+            d.line([cx - q * 0.8, cy - q * 0.8, cx + q * 0.8, cy + q * 0.8], fill=(255, 255, 255), width=max(3, int(t * 0.014)))
+            d.line([cx - q * 0.8, cy + q * 0.8, cx + q * 0.8, cy - q * 0.8], fill=(255, 255, 255), width=max(3, int(t * 0.014)))
+    if selection:
+        d.rounded_rectangle([x - 4, y - 4, x + t + 4, y + t + 4], radius=int(t * 0.1), outline=(255, 221, 0), width=6)
+
+
+def sqt_png(cartes, labels, entrees, indices=None, marques=None, selection=None, hors_carre=True):
+    """Image du plateau : le carré 2×2 au centre, les 4 indices sur les 4 faces extérieures (haut, droite, bas, gauche),
+    et les cartes hors du carré en dessous. Renvoie des octets PNG."""
+    CW, G, MX, MY = 340, 16, 215, 100
+    W = 2 * MX + 2 * CW + G
+    H_carre = 2 * MY + 2 * CW + G
+    SW = int(CW * 0.6)
+    H = H_carre + (SW + 90 if hors_carre else 10)
+    img = Image.new("RGB", (W, H), SQT_COULEUR_FOND)
+    d = ImageDraw.Draw(img)
+    pos = {0: (MX, MY), 1: (MX + CW + G, MY), 2: (MX, MY + CW + G), 3: (MX + CW + G, MY + CW + G)}
+    # mots situés sur une face extérieure : colorés selon la face
+    expose = {c: {} for c in range(4)}
+    for k, (ca, sa, cb, sb, _) in enumerate(SQT_PAIRES):
+        expose[ca][sa] = SQT_COULEURS_FACES[k]
+        expose[cb][sb] = SQT_COULEURS_FACES[k]
+    for c in range(4):
+        e = entrees[c]
+        lettre = labels[e[0]] if e is not None else "A"
+        sqt_dessiner_carte(d, pos[c][0], pos[c][1], CW, cartes, e, lettre, faces=expose[c],
+                           marque=(marques[c] if marques and e is not None else None),
+                           bordure=((59, 165, 93) if marques and marques[c] else (240, 136, 62)) if marques and e is not None else None,
+                           selection=(selection == c))
+    # les 4 indices, sur les 4 faces
+    cx_haut = MX + CW + G / 2
+    cy_gauche = MY + CW + G / 2
+    for k, (ca, sa, cb, sb, nom) in enumerate(SQT_PAIRES):
+        couleur = SQT_COULEURS_FACES[k]
+        texte = (indices[k] if indices and indices[k] else "…").upper()
+        if k == 0:
+            cx, cy, largeur = cx_haut, MY / 2 - 6, 2 * CW - 40
+            d.line([MX + CW / 2, MY - 14, MX + CW + G + CW / 2, MY - 14], fill=couleur, width=4)
+            d.line([MX + CW / 2, MY - 14, MX + CW / 2, MY - 4], fill=couleur, width=4)
+            d.line([MX + CW + G + CW / 2, MY - 14, MX + CW + G + CW / 2, MY - 4], fill=couleur, width=4)
+        elif k == 2:
+            cx, cy, largeur = cx_haut, MY + 2 * CW + G + MY / 2 + 6, 2 * CW - 40
+            yb = MY + 2 * CW + G + 14
+            d.line([MX + CW / 2, yb, MX + CW + G + CW / 2, yb], fill=couleur, width=4)
+            d.line([MX + CW / 2, yb, MX + CW / 2, yb - 10], fill=couleur, width=4)
+            d.line([MX + CW + G + CW / 2, yb, MX + CW + G + CW / 2, yb - 10], fill=couleur, width=4)
+        elif k == 3:
+            cx, cy, largeur = MX / 2 - 6, cy_gauche, MX - 36
+            d.line([MX - 14, MY + CW / 2, MX - 14, MY + CW + G + CW / 2], fill=couleur, width=4)
+            d.line([MX - 14, MY + CW / 2, MX - 4, MY + CW / 2], fill=couleur, width=4)
+            d.line([MX - 14, MY + CW + G + CW / 2, MX - 4, MY + CW + G + CW / 2], fill=couleur, width=4)
+        else:
+            cx, cy, largeur = MX + 2 * CW + G + MX / 2 + 6, cy_gauche, MX - 36
+            xr = MX + 2 * CW + G + 14
+            d.line([xr, MY + CW / 2, xr, MY + CW + G + CW / 2], fill=couleur, width=4)
+            d.line([xr, MY + CW / 2, xr - 10, MY + CW / 2], fill=couleur, width=4)
+            d.line([xr, MY + CW + G + CW / 2, xr - 10, MY + CW + G + CW / 2], fill=couleur, width=4)
+        taille = 30
+        while taille > 10 and d.textlength(texte, font=sqt_police(taille)) > largeur - 24:
+            taille -= 1
+        w = min(largeur, d.textlength(texte, font=sqt_police(taille)) + 36)
+        d.rounded_rectangle([cx - w / 2, cy - 26, cx + w / 2, cy + 26], radius=16, fill=couleur)
+        d.text((cx, cy), texte, font=sqt_police(taille), fill=(30, 31, 34), anchor="mm")
+    if hors_carre:
+        d.text((W / 2, H_carre + 6), "HORS DU CARRÉ", font=sqt_police(22), fill=(130, 135, 143), anchor="mt")
+        for i, e in enumerate(entrees[4:6]):
+            x = int(W / 2 - SW - 12) if i == 0 else int(W / 2 + 12)
+            lettre = labels[e[0]] if e is not None else "A"
+            sqt_dessiner_carte(d, x, H_carre + 46, SW, cartes, e, lettre, selection=(selection == 4 + i))
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=False)
+    return buf.getvalue()
+
+
+async def sqt_fichier(nom, cartes, labels, entrees, **kw):
+    """discord.File de l'image du plateau, calculée hors de la boucle d'événements."""
+    octets = await asyncio.to_thread(sqt_png, cartes, labels, entrees, **kw)
+    return discord.File(io.BytesIO(octets), filename=nom)
+
+
+class SqtPartie:
+    """État d'une partie de Squaretwist. Recopié dans un fichier à chaque changement (survit à un redémarrage)."""
+    def __init__(self, channel, joueurs, hote_id, donnees):
+        self.channel = channel
+        self.joueurs = joueurs
+        self.hote_id = hote_id
+        self.donnees = donnees                                   # uid -> {cartes, sol, labels}
+        self.indices = {m.id: ["", "", "", ""] for m in joueurs}
+        self.valide = {m.id: [False] * 4 for m in joueurs}
+        self.phase = "indices"                                   # indices -> resolution -> debrief -> (suivant) -> fin
+        self.k = 0                                               # carré en cours (index du joueur auteur)
+        self.slots = [None] * 6
+        self.sel = None                                          # emplacement sélectionné par le maître des positions
+        self.main_hote = False
+        self.verts = None
+        self.scores = []
+        self.msg_indices = None
+        self.msg_plateau = None
+        self.indices_id = None
+        self.plateau_id = None
+
+    # --- sérialisation ---
+    def vers_dict(self):
+        return {
+            "channel": self.channel.id, "hote": self.hote_id, "joueurs": [m.id for m in self.joueurs],
+            "donnees": {str(u): d for u, d in self.donnees.items()},
+            "indices": {str(u): v for u, v in self.indices.items()}, "valide": {str(u): v for u, v in self.valide.items()},
+            "phase": self.phase, "k": self.k, "slots": self.slots, "sel": self.sel, "main_hote": self.main_hote,
+            "verts": self.verts, "scores": self.scores, "indices_id": self.indices_id, "plateau_id": self.plateau_id,
+        }
+
+    def sauver(self):
+        try:
+            try:
+                with open(SQT_FICHIER, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (FileNotFoundError, json.JSONDecodeError):
+                data = {}
+            data[str(self.channel.id)] = self.vers_dict()
+            tmp = SQT_FICHIER + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, SQT_FICHIER)
+        except OSError as e:
+            print(f"⚠️ Impossible de sauvegarder la partie de Squaretwist : {e}")
+
+    @classmethod
+    def depuis_dict(cls, channel, joueurs, d):
+        p = cls(channel, joueurs, d["hote"], {int(u): v for u, v in d["donnees"].items()})
+        p.indices = {int(u): v for u, v in d["indices"].items()}
+        p.valide = {int(u): v for u, v in d["valide"].items()}
+        p.phase, p.k, p.slots, p.sel, p.main_hote = d["phase"], d["k"], d["slots"], d["sel"], d["main_hote"]
+        p.verts, p.scores = d["verts"], d["scores"]
+        p.indices_id, p.plateau_id = d.get("indices_id"), d.get("plateau_id")
+        return p
+
+    # --- accès pratiques ---
+    @property
+    def auteur(self):
+        return self.joueurs[self.k]
+
+    def cartes(self, uid=None):
+        return self.donnees[uid if uid is not None else self.auteur.id]["cartes"]
+
+    def labels(self, uid=None):
+        return self.donnees[uid if uid is not None else self.auteur.id]["labels"]
+
+    def sol(self, uid=None):
+        return self.donnees[uid if uid is not None else self.auteur.id]["sol"]
+
+    def entrees_auteur(self, uid):
+        """Le carré tel que l'auteur l'a construit (4 cartes) + la carte en trop et un emplacement vide."""
+        return [tuple(e) for e in self.sol(uid)] + [(4, 0), None]
+
+    def total(self):
+        return sum(self.scores)
+
+    # --- textes ---
+    def texte_indices(self) -> str:
+        lignes = []
+        for m in self.joueurs:
+            n = sum(1 for v in self.valide[m.id] if v)
+            lignes.append(f"{'✅' if n == 4 else '⏳'} {m.display_name} — {n}/4 indices validés")
+        return "\n".join(lignes)
+
+    def texte_roles(self) -> str:
+        r = sqt_roles(self)
+        return (f"🔄 Rotations : <@{r['rot']}> · 🧩 Positions : <@{r['pos']}> · ✅ Validation : <@{r['val']}>"
+                + ("  — 🙋 **l'hôte a la main**" if self.main_hote else ""))
+
+    def legende(self, avec_mots=False) -> str:
+        auteur = self.auteur.id
+        lignes = []
+        for k, (_, _, _, _, nom) in enumerate(SQT_PAIRES):
+            texte = self.indices[auteur][k].upper()
+            ligne = f"{SQT_MARQUES[k]} **{nom}** : **{texte}**"
+            if avec_mots:
+                a, b = sqt_mots_jonction(self.cartes(), self.entrees_auteur(auteur), k)
+                ligne += f"  *({a} + {b})*"
+            lignes.append(ligne)
+        return "\n".join(lignes)
+
+    def entetes_plateau(self) -> str:
+        sel = f"\n🎯 Emplacement sélectionné : **{SQT_CELLULES[self.sel]}**" if self.sel is not None else ""
+        return (f"🔲 **SQUARETWIST** — carré **{self.k + 1}/{len(self.joueurs)}** de {self.auteur.mention} (il ne touche à rien) · "
+                f"score de l'équipe : **{self.total()}**\n{self.texte_roles()}{sel}")
+
+    def entrees_plateau(self):
+        return [tuple(e) if e else None for e in self.slots]
+
+    async def contenu_plateau(self):
+        """(texte, embeds, fichiers) du message public pendant la résolution."""
+        cartes, labels, entrees = self.cartes(), self.labels(), self.entrees_plateau()
+        indices = self.indices[self.auteur.id]
+        if SQT_PIL:
+            fichier = await sqt_fichier("plateau.png", cartes, labels, entrees, indices=indices, selection=self.sel)
+            embed = discord.Embed(title="Retrouvez la place et l'orientation des 4 cartes",
+                                  description="Chaque indice relie les **deux mots de sa face** du carré.", color=discord.Color.blurple())
+            embed.set_image(url="attachment://plateau.png")
+            return f"{self.entetes_plateau()}\n{self.legende()}", [embed], [fichier]
+        t = (f"{self.entetes_plateau()}\n```\n{sqt_bloc_carre(cartes, labels, entrees, indices=indices)}\n```"
+             f"Hors du carré :\n```\n{sqt_bloc_cote(cartes, labels, entrees[4:6])}\n```"
+             f"**Indices** (chacun relie les deux mots de sa face) :\n{self.legende()}")
+        return t[:1990], [], []
+
+    async def contenu_debrief(self):
+        """(texte, embeds, fichiers) du débrief : le carré des solveurs (vert / orange) puis la solution."""
+        cartes, labels, entrees = self.cartes(), self.labels(), self.entrees_plateau()
+        indices = self.indices[self.auteur.id]
+        sol = [tuple(e) for e in self.sol()] + [None, None]
+        nb = sum(self.verts)
+        entete = (f"🔲 **Carré {self.k + 1}/{len(self.joueurs)} de {self.auteur.mention} — débrief** : **{nb}/4** 🟩 · "
+                  f"score de l'équipe : **{self.total()}**")
+        legende = f"**Indices** :\n{self.legende(avec_mots=True)}"
+        if SQT_PIL:
+            f1 = await sqt_fichier("resultat.png", cartes, labels, entrees, indices=indices, marques=self.verts, hors_carre=False)
+            f2 = await sqt_fichier("solution.png", cartes, labels, sol, indices=indices, hors_carre=False)
+            e1 = discord.Embed(title="Votre carré — vert : bonne place et bonne rotation, orange : raté",
+                               color=discord.Color.green() if nb == 4 else discord.Color.orange())
+            e1.set_image(url="attachment://resultat.png")
+            e2 = discord.Embed(title="La solution", color=discord.Color.blurple())
+            e2.set_image(url="attachment://solution.png")
+            return f"{entete}\n{legende}"[:1990], [e1, e2], [f1, f2]
+        jetons = {c: (f"✓{labels[entrees[c][0]]}✓" if self.verts[c] else f"✗{labels[entrees[c][0]]}✗") for c in range(4) if entrees[c]}
+        t = (f"{entete}\nVotre carré (✓ = bonne place et bonne rotation, ✗ = raté) :\n```\n"
+             f"{sqt_bloc_carre(cartes, labels, entrees, jetons, indices)}\n```La solution :\n```\n"
+             f"{sqt_bloc_carre(cartes, labels, sol, None, indices)}\n```{legende}")
+        return t[:1990], [], []
+
+
+async def sqt_repondre(interaction, rendu, vue, edition):
+    """Répond (message privé) ou édite le message privé avec (texte, embeds, fichiers) + une vue."""
+    content, embeds, files = rendu
+    if edition:
+        await interaction.response.edit_message(content=content, embeds=embeds, attachments=files, view=vue)
+    else:
+        await interaction.response.send_message(content=content, embeds=embeds, files=files, view=vue, ephemeral=True)
+
+
+# ---------- panneau « indices » ----------
+class SqtAuteurView(View):
+    """Panneau privé d'un joueur : son carré, ses 4 indices (valider / dévalider chacun)."""
+    def __init__(self, partie, uid):
+        super().__init__(timeout=None)
+        self.partie, self.uid = partie, uid
+        self.construire()
+
+    def construire(self):
+        self.clear_items()
+        p = self.partie
+        for k in range(4):
+            ok = p.valide[self.uid][k]
+            b = Button(label=f"{SQT_MARQUES[k]} {'✅ validé' if ok else '⬜ à valider'}",
+                       style=discord.ButtonStyle.success if ok else discord.ButtonStyle.secondary, row=0 if k < 2 else 1)
+            b.callback = self.faire_bascule(k)
+            self.add_item(b)
+        e = Button(label="Écrire / modifier mes indices", emoji="✏️", style=discord.ButtonStyle.primary, row=2)
+        e.callback = self.ecrire
+        self.add_item(e)
+
+    def texte(self, remarque="") -> str:
+        p, uid = self.partie, self.uid
+        d = p.donnees[uid]
+        entrees = p.entrees_auteur(uid)
+        lignes = []
+        for k, (_, _, _, _, nom) in enumerate(SQT_PAIRES):
+            a, b = sqt_mots_jonction(d["cartes"], entrees, k)
+            txt = p.indices[uid][k]
+            lignes.append(f"{SQT_MARQUES[k]} **{nom}** — **{a}** + **{b}** : "
+                          + (f"« {txt} » {'✅' if p.valide[uid][k] else '⬜'}" if txt else "*(à écrire)*"))
+        return ("🗂️ **Ton carré** (toi seul le vois) : 4 cartes au centre, un mot sur chaque côté de chaque carte, plus une 5ᵉ carte en trop.\n"
+                "Sur chacune des **4 faces extérieures** du carré (haut, droite, bas, gauche) se trouvent **2 mots** : "
+                "écris **un indice par face**, qui doit faire penser à ces **deux mots à la fois** (pas un mot des cartes). "
+                "Puis **valide** chaque indice (tu peux le dévalider à tout moment). La manche démarre quand **tout le monde** a validé ses 4 indices.\n\n"
+                + "\n".join(lignes) + (f"\n\n{remarque}" if remarque else ""))[:1990]
+
+    async def rendu(self, remarque=""):
+        """(texte, embeds, fichiers) du message privé : l'image de ton carré avec tes indices sur les 4 faces."""
+        p, uid = self.partie, self.uid
+        d = p.donnees[uid]
+        entrees = p.entrees_auteur(uid)
+        if SQT_PIL:
+            fichier = await sqt_fichier("carre.png", d["cartes"], d["labels"], entrees, indices=p.indices[uid])
+            embed = discord.Embed(title="Ton carré", color=discord.Color.blurple())
+            embed.set_image(url="attachment://carre.png")
+            return self.texte(remarque), [embed], [fichier]
+        t = (f"{self.texte(remarque)}\n```\n{sqt_bloc_carre(d['cartes'], d['labels'], entrees, indices=p.indices[uid])}\n```"
+             f"```\n{sqt_bloc_cote(d['cartes'], d['labels'], entrees[4:6])}\n```")
+        return t[:1990], [], []
+
+    def faire_bascule(self, k):
+        async def cb(interaction: discord.Interaction):
+            p = self.partie
+            if p.phase != "indices":
+                await interaction.response.send_message("⏰ Les indices sont déjà validés.", ephemeral=True)
+                return
+            if not p.indices[self.uid][k]:
+                await interaction.response.send_message("✏️ Écris d'abord cet indice.", ephemeral=True)
+                return
+            p.valide[self.uid][k] = not p.valide[self.uid][k]
+            p.sauver()
+            self.construire()
+            await sqt_repondre(interaction, await self.rendu(), self, True)
+            await sqt_maj_indices(p)
+            if all(all(v) for v in p.valide.values()):
+                await sqt_lancer_carre(p)
+        return cb
+
+    async def ecrire(self, interaction: discord.Interaction):
+        if self.partie.phase != "indices":
+            await interaction.response.send_message("⏰ Les indices sont déjà validés.", ephemeral=True)
+            return
+        await interaction.response.send_modal(SqtIndicesModal(self))
+
+
+class SqtIndicesModal(discord.ui.Modal):
+    i0 = discord.ui.TextInput(label="Indice 1", required=False, max_length=30)
+    i1 = discord.ui.TextInput(label="Indice 2", required=False, max_length=30)
+    i2 = discord.ui.TextInput(label="Indice 3", required=False, max_length=30)
+    i3 = discord.ui.TextInput(label="Indice 4", required=False, max_length=30)
+
+    def __init__(self, vue):
+        super().__init__(title="✏️ Tes 4 indices")
+        self.vue = vue
+        p, uid = vue.partie, vue.uid
+        d = p.donnees[uid]
+        for k in range(4):
+            a, b = sqt_mots_jonction(d["cartes"], p.entrees_auteur(uid), k)
+            champ = getattr(self, f"i{k}")
+            champ.label = f"{SQT_MARQUES[k]} {SQT_PAIRES[k][4]} : {a} + {b}"[:45]
+            champ.default = p.indices[uid][k]
+
+    async def on_submit(self, interaction: discord.Interaction):
+        vue = self.vue
+        p, uid = vue.partie, vue.uid
+        if p.phase != "indices":
+            await interaction.response.send_message("⏰ Les indices sont déjà validés.", ephemeral=True)
+            return
+        erreurs = []
+        for k in range(4):
+            texte = str(getattr(self, f"i{k}").value or "").strip()
+            if texte == p.indices[uid][k]:
+                continue
+            if texte:
+                err = sqt_indice_erreur(texte, p.cartes(uid))
+                if err:
+                    erreurs.append(f"{SQT_MARQUES[k]} : {err}")
+                    continue
+            p.indices[uid][k] = texte
+            p.valide[uid][k] = False                              # un indice modifié doit être revalidé
+        p.sauver()
+        vue.construire()
+        await sqt_repondre(interaction, await vue.rendu("❌ " + "\n❌ ".join(erreurs) if erreurs else ""), vue, True)
+        await sqt_maj_indices(p)
+
+
+class SqtIndicesView(View):
+    """Bouton persistant du panneau public des indices."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Mon carré & mes indices", emoji="🗂️", style=discord.ButtonStyle.primary, custom_id="sqt:carre")
+    async def bouton_carre(self, interaction: discord.Interaction, button):
+        p = SQT_PARTIES.get(interaction.channel.id) if interaction.channel else None
+        if p is None:
+            await interaction.response.send_message("ℹ️ Cette partie n'existe plus.", ephemeral=True)
+            return
+        if interaction.user.id not in p.donnees:
+            await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
+            return
+        if p.phase != "indices":
+            await interaction.response.send_message("⏰ Les indices sont déjà validés : la partie est lancée.", ephemeral=True)
+            return
+        vue = SqtAuteurView(p, interaction.user.id)
+        await sqt_repondre(interaction, await vue.rendu(), vue, False)
+
+
+async def sqt_maj_indices(p):
+    try:
+        if p.msg_indices is not None:
+            await p.msg_indices.edit(content=SQT_ANNONCE.format(pings=" ".join(m.mention for m in p.joueurs)) + "\n\n" + p.texte_indices())
+    except discord.HTTPException:
+        pass
+
+
+# ---------- résolution ----------
+def sqt_message_cmd(p, uid):
+    r = sqt_roles(p)
+    return [nom for nom in ("rot", "pos", "val") if r[nom] == uid]
+
+
+class SqtCommandesView(View):
+    """Panneau privé d'un maître (rotations / positions / validation). Les boutons ne marchent que si tu as encore le rôle."""
+    def __init__(self, partie, uid):
+        super().__init__(timeout=None)
+        self.partie, self.uid, self.k = partie, uid, partie.k
+        self.construire()
+
+    def construire(self):
+        self.clear_items()
+        p = self.partie
+        roles = sqt_message_cmd(p, self.uid)
+        elements = []
+        if "rot" in roles:
+            for lettre in SQT_ETIQUETTES:
+                elements.append((f"↺ {lettre}", ("rot", lettre, -1), discord.ButtonStyle.secondary))
+                elements.append((f"↻ {lettre}", ("rot", lettre, 1), discord.ButtonStyle.secondary))
+            elements.append(("⟲ Pivoter le carré", ("pivot", -1), discord.ButtonStyle.primary))
+            elements.append(("⟳ Pivoter le carré", ("pivot", 1), discord.ButtonStyle.primary))
+        if "val" in roles:
+            elements.append(("✅ Valider le carré", ("valider",), discord.ButtonStyle.success))
+        for i, (label, action, style) in enumerate(elements):
+            b = Button(label=label, style=style, row=i // 5)
+            b.callback = self.faire_action(action)
+            self.add_item(b)
+        if "pos" in roles:
+            base = (len(elements) + 4) // 5
+            labels = p.labels()
+            for i in range(6):
+                e = p.slots[i]
+                contenu = labels[e[0]] if e else "vide"
+                b = Button(label=f"{SQT_CELLULES[i]} : {contenu}",
+                           style=discord.ButtonStyle.primary if p.sel == i else discord.ButtonStyle.secondary,
+                           row=base + i // 3)
+                b.callback = self.faire_action(("slot", i))
+                self.add_item(b)
+
+    def texte(self) -> str:
+        p = self.partie
+        roles = sqt_message_cmd(p, self.uid)
+        noms = {"rot": "🔄 rotations", "pos": "🧩 positions", "val": "✅ validation"}
+        aide = []
+        if "rot" in roles: aide.append("↺/↻ tournent une carte (la lettre est au centre de la carte) · ⟲/⟳ pivotent tout le carré")
+        if "pos" in roles: aide.append("clique un emplacement puis un autre : les deux cartes s'échangent (ou la carte va dans l'emplacement vide)")
+        if "val" in roles: aide.append("valide quand vous êtes d'accord")
+        return f"🎛️ **Tes commandes** — {', '.join(noms[r] for r in roles)}\n" + "\n".join(aide)
+
+    def faire_action(self, action):
+        async def cb(interaction: discord.Interaction):
+            await self.agir(interaction, action)
+        return cb
+
+    async def agir(self, interaction: discord.Interaction, action):
+        p = self.partie
+        if p.phase != "resolution" or p.k != self.k:
+            await interaction.response.send_message("⏰ Ce carré est terminé : rouvre **Mes commandes** sur le carré en cours.", ephemeral=True)
+            return
+        roles = sqt_message_cmd(p, interaction.user.id)
+        besoin = {"rot": "rot", "pivot": "rot", "slot": "pos", "valider": "val"}[action[0]]
+        if besoin not in roles:
+            await interaction.response.send_message("⛔ Tu n'as plus ce rôle sur ce carré : rouvre **Mes commandes**.", ephemeral=True)
+            return
+        if action[0] == "rot":
+            carte = p.labels().index(action[1])
+            for e in p.slots:
+                if e is not None and e[0] == carte:
+                    e[1] = (e[1] + action[2]) % 4
+        elif action[0] == "pivot":
+            p.slots = sqt_pivoter(p.slots, action[1])
+        elif action[0] == "slot":
+            i = action[1]
+            if p.sel is None:
+                if p.slots[i] is None:
+                    await interaction.response.send_message("🧩 Choisis d'abord une carte à déplacer.", ephemeral=True)
+                    return
+                p.sel = i
+            elif p.sel == i:
+                p.sel = None
+            else:
+                p.slots[p.sel], p.slots[i] = p.slots[i], p.slots[p.sel]
+                p.sel = None
+        elif action[0] == "valider":
+            if any(p.slots[c] is None for c in range(4)):
+                await interaction.response.send_message("⛔ Le carré doit contenir 4 cartes avant d'être validé.", ephemeral=True)
+                return
+            await interaction.response.edit_message(content="✅ Carré validé !", view=None)
+            await sqt_valider(p)
+            return
+        p.sauver()
+        self.construire()
+        await interaction.response.edit_message(content=self.texte(), view=self)
+        await sqt_maj_plateau(p)
+
+
+class SqtResolutionView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Mes commandes", emoji="🎛️", style=discord.ButtonStyle.primary, custom_id="sqt:cmd")
+    async def bouton_cmd(self, interaction: discord.Interaction, button):
+        p = SQT_PARTIES.get(interaction.channel.id) if interaction.channel else None
+        if p is None or p.phase != "resolution":
+            await interaction.response.send_message("ℹ️ Aucun carré en cours de résolution.", ephemeral=True)
+            return
+        if not sqt_message_cmd(p, interaction.user.id):
+            await interaction.response.send_message(
+                "👀 Tu n'as pas de rôle sur ce carré : tu observes (l'auteur ne touche à rien)." if interaction.user.id == p.auteur.id
+                else "👀 Tu n'as pas de rôle sur ce carré (les rôles tournent d'un carré à l'autre).", ephemeral=True)
+            return
+        vue = SqtCommandesView(p, interaction.user.id)
+        await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
+
+    @discord.ui.button(label="Main de l'hôte", emoji="🙋", style=discord.ButtonStyle.secondary, custom_id="sqt:main")
+    async def bouton_main(self, interaction: discord.Interaction, button):
+        p = SQT_PARTIES.get(interaction.channel.id) if interaction.channel else None
+        if p is None or p.phase != "resolution":
+            await interaction.response.send_message("ℹ️ Aucun carré en cours de résolution.", ephemeral=True)
+            return
+        if interaction.user.id != p.hote_id:
+            await interaction.response.send_message("⛔ Seul l'hôte (celui qui a lancé la partie) peut reprendre la main.", ephemeral=True)
+            return
+        if p.hote_id == p.auteur.id:
+            await interaction.response.send_message("⛔ Tu es l'auteur de ce carré : tu ne peux pas le résoudre.", ephemeral=True)
+            return
+        p.main_hote = not p.main_hote
+        p.sel = None
+        p.sauver()
+        await interaction.response.send_message(
+            "🙋 Tu as la main : tu cumules les 3 rôles (clique sur **Mes commandes**). Reclique ici pour la redonner."
+            if p.main_hote else "🤝 Tu as redonné la main aux solveurs.", ephemeral=True)
+        await sqt_maj_plateau(p)
+
+
+class SqtDebriefView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Carré suivant", emoji="➡️", style=discord.ButtonStyle.success, custom_id="sqt:suiv")
+    async def bouton_suivant(self, interaction: discord.Interaction, button):
+        p = SQT_PARTIES.get(interaction.channel.id) if interaction.channel else None
+        if p is None or p.phase != "debrief":
+            await interaction.response.send_message("ℹ️ Rien à passer pour le moment.", ephemeral=True)
+            return
+        if interaction.user.id not in (p.auteur.id, p.hote_id):
+            await interaction.response.send_message("⛔ Seuls l'auteur du carré et l'hôte peuvent passer au carré suivant.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        await sqt_suivant(p)
+
+
+SQT_ANNONCE = (
+    "🔲 **SQUARETWIST — jeu coopératif** (une seule équipe, un seul score)\n{pings}\n\n"
+    "**But** : retrouver, grâce aux indices, la **place** et l'**orientation** des 4 cartes du carré de chaque joueur.\n"
+    "1️⃣ Chacun a un carré de **4 cartes** (un mot sur chaque côté de chaque carte) + une 5ᵉ carte en trop. "
+    "Autour du carré, sur ses **4 faces extérieures** (haut, droite, bas, gauche), il y a **2 mots** : l'auteur écrit **un indice par face** qui doit faire penser aux **deux mots à la fois** (jamais un mot des cartes). "
+    "Clique sur **Mon carré & mes indices**, écris tes 4 indices puis **valide-les**.\n"
+    "2️⃣ Quand tout le monde a validé, on résout les carrés **un par un** : les solveurs, avec les 4 indices autour du carré, remettent les cartes à la bonne place et dans la bonne rotation "
+    "(🔄 maître des rotations · 🧩 maître des positions · ✅ maître de la validation, rôles tournants). L'auteur ne touche à rien.\n"
+    "3️⃣ **1 point par carte verte** (bonne place + bonne rotation), 4 max par carré. Fin quand tous les carrés sont résolus.\n"
+    "📖 Détail des règles : `/regles squaretwist`"
+)
+
+
+async def sqt_maj_plateau(p):
+    try:
+        if p.msg_plateau is not None:
+            content, embeds, files = await p.contenu_plateau()
+            await p.msg_plateau.edit(content=content, embeds=embeds, attachments=files)
+    except discord.HTTPException:
+        pass
+
+
+async def sqt_lancer_carre(p):
+    """Démarre la résolution du carré p.k : cartes mélangées, rôles distribués, tout le monde tagué."""
+    if p.phase == "indices":
+        try:
+            if p.msg_indices is not None:
+                await p.msg_indices.edit(content=SQT_ANNONCE.format(pings=" ".join(m.mention for m in p.joueurs))
+                                         + "\n\n✅ **Tous les indices sont validés : c'est parti !**", view=None)
+        except discord.HTTPException:
+            pass
+    p.phase = "resolution"
+    p.slots = sqt_melanger(p.sol())
+    p.sel, p.verts, p.main_hote = None, None, False
+    pings = " ".join(m.mention for m in p.joueurs)
+    content, embeds, files = await p.contenu_plateau()
+    p.msg_plateau = await p.channel.send(f"{pings}\n" + content[:1990 - len(pings)], embeds=embeds, files=files, view=SqtResolutionView())
+    p.plateau_id = p.msg_plateau.id
+    p.sauver()
+
+
+async def sqt_valider(p):
+    p.verts = sqt_verts(p.sol(), p.slots)
+    p.scores.append(sum(p.verts))
+    p.phase = "debrief"
+    p.sel = None
+    p.sauver()
+    try:
+        content, embeds, files = await p.contenu_debrief()
+        await p.msg_plateau.edit(content=content, embeds=embeds, attachments=files, view=SqtDebriefView())
+    except discord.HTTPException:
+        pass
+
+
+async def sqt_suivant(p):
+    try:
+        await p.msg_plateau.edit(view=None)
+    except discord.HTTPException:
+        pass
+    if p.k + 1 < len(p.joueurs):
+        p.k += 1
+        await sqt_lancer_carre(p)
+        return
+    p.phase = "fin"
+    maxi = 4 * len(p.joueurs)
+    lignes = [f"{'🟩' * s}{'⬛' * (4 - s)} {m.display_name} : **{s}/4**" for m, s in zip(p.joueurs, p.scores)]
+    await p.channel.send(embed=discord.Embed(
+        title="🏆 Squaretwist — fin de la partie",
+        description=f"Score de l'équipe : **{p.total()} / {maxi}**\n\n" + "\n".join(lignes),
+        color=discord.Color.gold()))
+    sqt_oublier(p.channel.id)
+
+
+def sqt_oublier(channel_id):
+    """Fin de partie : on supprime la sauvegarde et on libère le salon."""
+    SQT_PARTIES.pop(channel_id, None)
+    parties_en_cours.discard(channel_id)
+    parties_taches.pop(channel_id, None)
+    try:
+        with open(SQT_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.pop(str(channel_id), None) is not None:
+            tmp = SQT_FICHIER + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, SQT_FICHIER)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+
+
+async def sqt_reprendre(bot_instance):
+    """Au démarrage du bot : reprend les parties de Squaretwist en cours."""
+    try:
+        with open(SQT_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return
+    for cid, d in list(data.items()):
+        try:
+            channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
+            joueurs = []
+            for uid in d["joueurs"]:
+                m = channel.guild.get_member(uid)
+                if m is None:
+                    m = await channel.guild.fetch_member(uid)
+                joueurs.append(m)
+            p = SqtPartie.depuis_dict(channel, joueurs, d)
+            for attr, mid in (("msg_indices", p.indices_id), ("msg_plateau", p.plateau_id)):
+                if mid:
+                    try:
+                        setattr(p, attr, await channel.fetch_message(mid))
+                    except Exception:
+                        pass
+        except Exception as e:
+            print(f"⚠️ Partie de Squaretwist non reprise (salon {cid}) : {e}")
+            sqt_oublier(int(cid))
+            continue
+        if channel.id in parties_en_cours:
+            continue
+        SQT_PARTIES[channel.id] = p
+        parties_en_cours.add(channel.id)
+        parties_taches[channel.id] = (None, p.hote_id)
+        try:
+            await channel.send("♻️ **Le bot a redémarré : la partie de Squaretwist reprend là où elle en était.** "
+                               + " ".join(m.mention for m in joueurs))
+        except discord.HTTPException:
+            pass
+        if p.phase == "resolution":
+            await sqt_maj_plateau(p)
+        print(f"♻️ Squaretwist repris dans le salon {cid}")
+
+
+@bot.tree.command(name="squaretwist", description="🔲 Squaretwist : jeu coopératif de cartes à indices (2 à 10 joueurs)")
+@app_commands.describe(role="Rôle proposé par défaut comme joueurs (défaut : les candidats) — tu pourras modifier la liste")
+async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role = None):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message("⛔ À utiliser dans un serveur.", ephemeral=True)
+        return
+    role = role or guild.get_role(CANDIDAT_ROLE_ID)
+    prefill = [m for m in (role.members if role else []) if not m.bot][:10]
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    if not await reserver_salon(interaction):
+        return
+    channel = interaction.channel
+    lance = False
+    try:
+        joueurs = await jeu_choisir_joueurs(interaction, "🔲 **Squaretwist**", prefill, role_membres, 2, 10)
+        if joueurs is None:
+            return
+        random.shuffle(joueurs)
+        p = SqtPartie(channel, joueurs, interaction.user.id, sqt_generer(joueurs))
+        SQT_PARTIES[channel.id] = p
+        lance = True
+        p.msg_indices = await channel.send(
+            SQT_ANNONCE.format(pings=" ".join(m.mention for m in joueurs)) + "\n\n" + p.texte_indices(), view=SqtIndicesView())
+        p.indices_id = p.msg_indices.id
+        p.sauver()
+    finally:
+        if not lance:
+            parties_en_cours.discard(channel.id)
+            parties_taches.pop(channel.id, None)
 
 
 bot.run(TOKEN)
