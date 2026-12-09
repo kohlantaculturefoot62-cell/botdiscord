@@ -86,6 +86,8 @@ class KohLantaBot(commands.Bot):
         self.add_view(SqtIndicesView())
         self.add_view(SqtResolutionView())
         self.add_view(SqtDebriefView())
+        self.add_view(T10PhraseView())
+        self.add_view(T10ClasserView())
 
     async def on_ready(self):
         await restore_state_from_discord(self)
@@ -102,6 +104,7 @@ class KohLantaBot(commands.Bot):
         print(f"🤖 Bot connecté et prêt : {self.user}")
         await codenames_reprendre(self)
         await sqt_reprendre(self)
+        await top10_reprendre(self)
 
 bot = KohLantaBot()
 
@@ -540,6 +543,7 @@ async def slash_expulser(interaction: discord.Interaction, membre: discord.Membe
 # /reset_citations : (admin/orga) remet à zéro les phrases déjà utilisées
 # --- Spécial foot (voir le bloc « JEUX DE FOOT » plus bas) ---
 # /echelle, /echelle_preparer, /chiffres, /lettres, /pendu_foot, /qui_suis_je, /verifier_jeux
+# /top10 : épreuve réservée aux orgas (cachée)
 # /squaretwist : jeu coopératif · /regles : règles d'un jeu · /arreter_jeu : arrête la partie en cours
 # ==========================================================
 
@@ -3221,6 +3225,20 @@ def codenames_score_agent(oranges: int, noirs: int) -> int:
     return 100 * oranges - (100 if noirs > 0 else 0)
 
 
+def codenames_score_agent_revele(revele: dict, blanc_continue: bool = False) -> int:
+    """Score d'un agent d'après l'ORDRE de ses clics. Option « blanc ne finit pas le tour » : une fois un ⬜ cliqué,
+    chaque 🟥 trouvé ensuite ne rapporte plus que 50 au lieu de 100. Un ⬛ cliqué coûte toujours 100."""
+    pts, blanc_vu, noir = 0, False, False
+    for c in revele.values():
+        if c == "O":
+            pts += 50 if (blanc_continue and blanc_vu) else 100
+        elif c == "B":
+            blanc_vu = True
+        elif c == "N":
+            noir = True
+    return pts - (100 if noir else 0)
+
+
 def codenames_score_espion(resultats: list) -> int:
     """S_espion = 2·moyenne(S_agents) − 50·⬜/n − 200·⬛/n, arrondi au supérieur.
     `resultats` : liste de (S_agent, nb_blancs, nb_noirs), un tuple par devineur. n = nombre de devineurs."""
@@ -3309,8 +3327,9 @@ def codenames_oublier(channel_id: int):
 
 class CodenamesPartie:
     """État d'une partie de Codenames FFA. Recopié dans un fichier à chaque changement : elle survit à un redémarrage du bot."""
-    def __init__(self, channel, joueurs, grilles, t_indice, t_grille, lanceur_id):
+    def __init__(self, channel, joueurs, grilles, t_indice, t_grille, lanceur_id, blanc_continue=False):
         self.channel = channel
+        self.blanc_continue = blanc_continue            # option : un ⬜ ne met pas fin au tour, mais les 🟥 suivants valent 50
         self.joueurs = joueurs                          # liste de membres, dans l'ordre de jeu
         self.grilles = {m.id: g for m, g in zip(joueurs, grilles)}
         self.indices = {}                               # user_id -> (mot, nombre)
@@ -3349,7 +3368,7 @@ class CodenamesPartie:
             "lanceur": self.lanceur_id, "joueurs": [m.id for m in self.joueurs],
             "grilles": {str(uid): [mots, cols] for uid, (mots, cols) in self.grilles.items()},
             "indices": {str(uid): [mot, nb] for uid, (mot, nb) in self.indices.items()},
-            "t_indice": self.t_indice, "t_grille": self.t_grille, "phase": self.phase, "fin_indice": self.fin_indice,
+            "t_indice": self.t_indice, "t_grille": self.t_grille, "blanc_continue": self.blanc_continue, "phase": self.phase, "fin_indice": self.fin_indice,
             "panel_id": self.panel_id, "espions": self.espions, "rang": self.rang,
             "totaux": {str(uid): pts for uid, pts in self.totaux.items()}, "tour": tour,
         }
@@ -3361,7 +3380,7 @@ class CodenamesPartie:
 
     @classmethod
     def depuis_dict(cls, channel, joueurs, d):
-        p = cls(channel, joueurs, [d["grilles"][str(m.id)] for m in joueurs], d["t_indice"], d["t_grille"], d["lanceur"])
+        p = cls(channel, joueurs, [d["grilles"][str(m.id)] for m in joueurs], d["t_indice"], d["t_grille"], d["lanceur"], d.get("blanc_continue", False))
         p.indices = {int(uid): (v[0], v[1]) for uid, v in d["indices"].items()}
         p.phase, p.fin_indice, p.panel_id = d["phase"], d["fin_indice"], d.get("panel_id")
         p.espions, p.rang = list(d["espions"]), d["rang"]
@@ -3547,9 +3566,10 @@ class CodenamesGrilleView(View):
                 bouton = Button(label=mot, style=discord.ButtonStyle.secondary, row=i // 4, disabled=etat.fini)
                 bouton.callback = self.faire_callback(i)
             self.add_item(bouton)
-        arret = Button(label="Terminer mon tour", emoji="✋", style=discord.ButtonStyle.success, row=4, disabled=etat.fini)
-        arret.callback = self.terminer
-        self.add_item(arret)
+        if not self.tour.partie.blanc_continue:          # option « ⬜ ne finit pas le tour » : on ne peut pas s'arrêter tout seul
+            arret = Button(label="Terminer mon tour", emoji="✋", style=discord.ButtonStyle.success, row=4, disabled=etat.fini)
+            arret.callback = self.terminer
+            self.add_item(arret)
 
     def faire_callback(self, i):
         async def cb(interaction: discord.Interaction):
@@ -3561,10 +3581,12 @@ class CodenamesGrilleView(View):
         o, b, n = e.compte("O"), e.compte("B"), e.compte("N")
         entete = (f"🎯 Grille de **{self.tour.espion.display_name}** — indice : **{t.indice.upper()} — {t.nombre}**\n"
                   f"Trouve **{t.nombre}** mot(s) 🟥. Chaque clic est révélé **uniquement à toi**.\n"
-                  f"🟥 {o}/{t.nombre} · ⬜ {b}/2 · ⬛ {n}/1")
+                  f"🟥 {o}/{t.nombre} · ⬜ {b}{'' if t.partie.blanc_continue else '/2'} · ⬛ {n}/1")
         if e.fini:
             return entete + f"\n\n🏁 **Ton tour est terminé** — {e.raison}"
-        if b == 1:
+        if t.partie.blanc_continue and b >= 1:
+            return entete + "\n\n⚠️ Un mot blanc ! Ton tour continue, mais les 🟥 que tu trouves **à partir de maintenant ne valent plus que 50 pts** (au lieu de 100). Attention : **deux ⬜ d'affilée** et ton tour s'arrête."
+        if b == 1 and not t.partie.blanc_continue:
             return entete + "\n\n⚠️ Un mot blanc ! C'est ta **seconde chance** : un deuxième blanc et ton tour s'arrête."
         return entete
 
@@ -3582,8 +3604,10 @@ class CodenamesGrilleView(View):
             e.fini, e.raison = True, "tu as trouvé tous les mots demandés ✅"
         elif e.compte("N") >= 1:
             e.fini, e.raison = True, "mot noir ⬛"
-        elif e.compte("B") >= 2:
+        elif e.compte("B") >= 2 and not t.partie.blanc_continue:
             e.fini, e.raison = True, "deux mots blancs ⬜"
+        elif t.partie.blanc_continue and list(e.revele.values())[-2:] == ["B", "B"]:
+            e.fini, e.raison = True, "deux mots blancs ⬜ d'affilée"
         self.construire()
         t.sauver()
         await interaction.response.edit_message(content=self.texte(), view=self)
@@ -3594,6 +3618,9 @@ class CodenamesGrilleView(View):
         t, e = self.tour, self.etat
         if t.clos or e.fini:
             await interaction.response.send_message("⏰ Cette grille est terminée pour toi.", ephemeral=True)
+            return
+        if t.partie.blanc_continue:
+            await interaction.response.send_message("🚫 Avec cette option, tu ne peux pas t'arrêter tout seul.", ephemeral=True)
             return
         e.fini, e.raison = True, "tu t'es arrêté volontairement ✋"
         self.construire()
@@ -3701,7 +3728,7 @@ async def codenames_jouer_grille(partie, espion, rang, total):
     resultats = {}
     for uid, e in tour.etats.items():
         o, b, n = e.compte("O"), e.compte("B"), e.compte("N")
-        resultats[uid] = (codenames_score_agent(o, n), o, b, n)
+        resultats[uid] = (codenames_score_agent_revele(e.revele, partie.blanc_continue), o, b, n)
         partie.totaux[uid] += resultats[uid][0]
     score_espion = codenames_score_espion([(s, b, n) for (s, o, b, n) in resultats.values()])
     partie.totaux[espion.id] += score_espion
@@ -3844,13 +3871,15 @@ async def codenames_reprendre(bot_instance):
 @app_commands.describe(
     role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un",
     temps_indice="Minutes laissées à chaque espion pour envoyer son indice (défaut : 5)",
-    temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)"
+    temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)",
+    blanc_continue="Option : un mot ⬜ ne met pas fin au tour, mais les 🟥 trouvés ensuite ne valent que 50 pts au lieu de 100"
 )
 async def slash_codenames(
     interaction: discord.Interaction,
     role: discord.Role = None,
     temps_indice: app_commands.Range[int, 1, 30] = 5,
-    temps_grille: app_commands.Range[int, 1, 15] = 2
+    temps_grille: app_commands.Range[int, 1, 15] = 2,
+    blanc_continue: bool = False
 ):
     # Commande réservée aux orgas : aux autres on ne dévoile rien.
     if not is_staff(interaction.user):
@@ -3871,7 +3900,7 @@ async def slash_codenames(
             return
         random.shuffle(joueurs)
         grilles = codenames_tirer_grilles(len(joueurs))
-        partie = CodenamesPartie(channel, joueurs, grilles, temps_indice, temps_grille, interaction.user.id)
+        partie = CodenamesPartie(channel, joueurs, grilles, temps_indice, temps_grille, interaction.user.id, blanc_continue)
         partie.fin_indice = time.time() + temps_indice * CODENAMES_UNITE
         CODENAMES_PARTIES[channel.id] = partie
 
@@ -3887,8 +3916,9 @@ async def slash_codenames(
             f"{ordre}\n"
             "3️⃣ Sur la grille des autres, tu joues **seul et en privé** : un mot cliqué est révélé tout de suite, rien qu'à toi. "
             "N'importe quel mot 🟥 compte. Ton tour s'arrête quand tu as trouvé le **nombre** de 🟥 de l'indice, "
-            "au **2e ⬜** (le 1er est une seconde chance) ou au **1er ⬛**.\n"
-            f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n\n"
+            + ("au **1er ⬛** ou au **2e ⬜ d'affilée**, et tu ne peux **pas t'arrêter tout seul**. Un **⬜ seul ne met pas fin au tour**, mais les 🟥 trouvés **après** un ⬜ ne valent que **50 pts** au lieu de 100.\n"
+               if blanc_continue else "au **2e ⬜** (le 1er est une seconde chance) ou au **1er ⬛**.\n")
+            + f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n\n"
             + partie.texte_panel(),
             view=CodenamesPanel())
         partie.panel_id = partie.panel.id
@@ -3907,12 +3937,13 @@ async def slash_codenames(
 @bot.tree.command(name="arreter_jeu", description="🛑 Arrête la partie en cours dans ce salon (lanceur ou orga)")
 async def slash_arreter_jeu(interaction: discord.Interaction):
     channel = interaction.channel
-    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES:
+    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES and channel.id not in T10_PARTIES:
         # rien en mémoire : une partie « fantôme » (bot redémarré, sauvegarde restée sur le disque) est nettoyée par un orga
-        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes()
+        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes() or str(channel.id) in top10_sauvegardes()
         if restes and is_staff(interaction.user):
             codenames_oublier(channel.id)
             sqt_oublier(channel.id)
+            top10_oublier(channel.id)
             await interaction.response.send_message("🧹 Il n'y avait plus de partie active ici (le bot a redémarré) : j'ai nettoyé ce qui restait.")
         else:
             await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon (si les boutons d'un ancien message ne répondent plus, "
@@ -3931,6 +3962,10 @@ async def slash_arreter_jeu(interaction: discord.Interaction):
             except discord.HTTPException:
                 pass
         sqt_oublier(channel.id)
+    top10 = T10_PARTIES.pop(channel.id, None)
+    if top10 is not None:                               # Top 10 : on retire les boutons restants
+        await top10_retirer_vue(top10.panel)
+    top10_oublier(channel.id)
     codenames_oublier(channel.id)                       # partie arrêtée volontairement : elle ne doit pas reprendre au prochain démarrage
     partie = CODENAMES_PARTIES.pop(channel.id, None)
     if partie is not None:
@@ -4888,6 +4923,709 @@ async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role
         if not lance:
             parties_en_cours.discard(channel.id)
             parties_taches.pop(channel.id, None)
+# ==========================================================
+# 🔟 TOP 10 FOOT — ÉPREUVE RÉSERVÉE AUX ORGAS (/top10, commande cachée, absente de /jeux)
+# ==========================================================
+# Un thème + une question + une échelle de 1 à 10 (ex. « 1 = phrase cordiale · 10 = phrase très problématique »).
+# Chaque joueur reçoit un nombre (tous différents) et écrit UNE phrase qui correspond à ce nombre. Un meneur tiré au sort
+# classe ensuite les phrases (anonymes) de la plus basse à la plus haute. Chacun gagne selon l'écart avec sa vraie place.
+T10_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "top10_parties.json")
+T10_QUESTIONS_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "top10_questions.json")
+T10_PARTIES = {}                # salon -> partie en cours (en mémoire, recopiée dans T10_FICHIER)
+T10_UNITE = 60                  # une « minute » de jeu, en secondes (modifiable pour les tests)
+T10_REPRISE_MIN = 60            # après un redémarrage : temps minimum redonné à la phase en cours (secondes)
+T10_ATTENTE_SUIVANTE = 300      # secondes d'attente max du bouton « Manche suivante »
+T10_MAX_JOUEURS = 10
+
+# (thème, question, sens du 1, sens du 10)
+T10_QUESTIONS = [
+    ("Arbitrage", "L'arbitre vient de t'oublier un penalty évident. Tu lui glisses quoi à la mi-temps ?", "Une phrase très cordiale", "Une phrase qui mérite un rouge direct"),
+    ("Arbitrage", "Tu viens de prendre un jaune pour avoir « trop parlé ». Que réponds-tu à l'arbitre ?", "Respect total", "Insulte à peine déguisée"),
+    ("Arbitrage", "Tu es l'ARBITRE : un joueur te demande pourquoi tu lui sors un rouge. Tu réponds…", "Diplomate et pédagogue", "Arrogant au possible"),
+    ("VAR", "La VAR annule ton but après 4 minutes de check. Ce que tu cries…", "Tu applaudis, fair-play", "Tu veux brûler le stade"),
+    ("Conférence de presse", "Après une défaite 5-0, tu prends le micro. Ta première phrase :", "Autocritique pleine d'humilité", "Mauvaise foi absolue"),
+    ("Conférence de presse", "Un journaliste te demande si tu as peur du prochain adversaire. Tu réponds :", "Modeste et prudent", "Mégalomane et provocateur"),
+    ("Mercato", "Ton club refuse de te laisser partir. Ce que tu dis à ton agent :", "Loyal jusqu'à la mort", "Mercenaire sans aucune honte"),
+    ("Mercato", "Ta phrase le jour de ta présentation officielle dans ton nouveau club :", "Très humble", "Mégalomane (« je viens chercher le Ballon d'Or »)"),
+    ("Vestiaire", "Le coach te met sur le banc pour la finale. Tu lui dis…", "Je soutiens le groupe", "C'est la guerre"),
+    ("Vestiaire", "Ta causerie de mi-temps, tu mènes 0-3 contre toi-même… non, tu PERDS 0-3 :", "Calme et bienveillant", "Sèche-cheveux à pleine puissance"),
+    ("Célébration", "Tu marques le but de la victoire. Ce que tu hurles en courant vers la tribune :", "Un merci très sage", "Une provocation qui va faire le tour du monde"),
+    ("Tribunes", "Un chant que tu lances contre le club rival :", "Un petit gentil sur leur maillot", "Interdit de stade à vie"),
+    ("Penalty", "Avant de tirer le penalty décisif, tu murmures au gardien :", "Bonne chance !", "Une guerre psychologique sans pitié"),
+    ("Réseaux sociaux", "Ton tweet juste après avoir raté un but ouvert en finale :", "Humble et sincère", "Un tweet qu'on supprime en 3 minutes"),
+    ("Excuses", "Pourquoi tu as raté ta passe ? Ton excuse :", "Parfaitement crédible", "Totalement absurde"),
+    ("Excuses", "Pourquoi tu arrives avec 1 h de retard à l'entraînement ?", "Excuse sérieuse et plausible", "Excuse complètement délirante"),
+    ("Excuses", "La simulation était évidente. Tu justifies comment ?", "Honnête, tu avoue", "Mauvaise foi digne d'un Oscar"),
+    ("Gardien", "Tu viens de prendre un but ridicule. Ce que tu dis à ta défense :", "Un mot gentil pour les encourager", "Une humiliation publique"),
+    ("Commentateur", "Phrase du commentateur quand le joueur rate un contrôle facile :", "Très poli et indulgent", "Beaucoup trop honnête"),
+    ("Tacle", "Tu viens de faucher un adversaire. Tu t'excuses comment ?", "Sincèrement désolé", "Pas du tout désolé"),
+    ("Échange de maillots", "Ce que tu dis à l'adversaire en échangeant les maillots :", "Respect et admiration", "Un clash assumé"),
+    ("Ballon d'Or", "Ton discours de remerciement sur scène :", "Humilité totale", "Narcissisme total"),
+    ("Président", "Le président vire l'entraîneur. Sa phrase aux journalistes :", "Remerciements émus", "Humiliation publique"),
+    ("Prime de match", "Avant la finale, tu demandes ça à ton président :", "Une demande raisonnable", "Une prime démesurée, voire ridicule"),
+    ("Retrouvailles", "Tu retrouves ton ancien club en match. Ce que tu dis à tes anciens coéquipiers :", "Nostalgique et tendre", "Revanchard et venimeux"),
+    ("Au bar", "Ton pote supporter du club rival vient de perdre le derby. Tu lui dis :", "Je te console gentiment", "Je l'enfonce sans pitié"),
+    ("Ramasseur de balles", "Le ramasseur de balles traîne alors que tu mènes de 0 but. Tu lui dis :", "Très poli", "Presque menaçant"),
+    ("Soirée d'avant-derby", "Excuse pour ta sortie nocturne la veille du derby :", "Plausible", "Totalement inventée"),
+    ("Pelouse", "Tu glisses 3 fois de suite sur la pelouse. Tu en dis quoi à l'intendant ?", "Je comprends, ce n'est pas facile", "Je veux sa tête"),
+    ("Sélection", "Le sélectionneur ne te prend pas pour la Coupe du monde. Ta réaction :", "Je soutiens l'équipe", "Je démolis le sélectionneur"),
+    ("Supporters", "Les supporters te sifflent à ton entrée en jeu. Tu leur réponds :", "Je les remercie de leur passion", "Je leur fais comprendre ce que j'en pense"),
+    ("Dimanche matin", "Tu es le pire joueur de ton équipe amateur. Ce que tu dis à ceux qui te critiquent :", "Je promets de progresser", "Je prends la grosse tête"),
+]
+T10_THEMES_GEMINI = [
+    "l'arbitrage, la VAR et les décisions contestées", "les conférences de presse et interviews d'après-match", "les vestiaires et les causeries du coach",
+    "le mercato et les agents", "les supporters, les tribunes et les chants", "les réseaux sociaux des footballeurs",
+    "les excuses invraisemblables des joueurs", "les célébrations de but et les provocations", "le football amateur du dimanche matin",
+    "les commentateurs, les consultants et les plateaux télé", "les présidents de club et leurs coups de sang", "les gardiens, les penalties et la pression",
+]
+
+
+def top10_cache():
+    d = _json_lire(T10_QUESTIONS_FICHIER, {})
+    return d if isinstance(d, dict) else {}
+
+
+def top10_pool():
+    vu, pool = set(), []
+    gem = [tuple(q) for q in top10_cache().get("gemini", []) if isinstance(q, list) and len(q) == 4]
+    for q in list(T10_QUESTIONS) + gem:
+        if q[1].lower() not in vu:
+            vu.add(q[1].lower()); pool.append(q)
+    return pool
+
+
+def top10_non_vues():
+    """Questions jamais posées ; quand tout est épuisé, l'historique est remis à zéro."""
+    vues = set(top10_cache().get("vues", []))
+    pool = top10_pool()
+    frais = [q for q in pool if q[1] not in vues]
+    if len(frais) < 1:
+        c = top10_cache(); c["vues"] = []; _json_ecrire(T10_QUESTIONS_FICHIER, c)
+        frais = pool
+    return frais
+
+
+def top10_marquer_vue(question: str):
+    c = top10_cache()
+    c["vues"] = list(dict.fromkeys(list(c.get("vues", [])) + [question]))
+    _json_ecrire(T10_QUESTIONS_FICHIER, c)
+
+
+async def top10_enrichir(nb=15):
+    """Demande à Gemini de nouvelles questions drôles (thème tiré au hasard) et les garde en mémoire. Renvoie le nombre ajouté."""
+    if not GEMINI_API_KEY:
+        return 0
+    theme = random.choice(T10_THEMES_GEMINI)
+    deja = random.sample([q[1] for q in top10_pool()], min(25, len(top10_pool())))
+    prompt = (
+        f"Tu crées des questions pour un jeu « Top 10 » entre amis sur le football, sur le thème : {theme}.\n"
+        f"Donne {nb} questions DRÔLES. Une question demande à un joueur d'écrire UNE phrase qu'un footballeur (ou un arbitre, coach, supporter, "
+        "président…) pourrait dire dans une situation précise et amusante. Chaque question vient avec une ÉCHELLE de 1 à 10 adaptée : "
+        "ce que veut dire 1 et ce que veut dire 10 (ex. « 1 = phrase très cordiale », « 10 = phrase qui mérite un rouge direct »). "
+        "L'échelle doit pousser à des réponses drôles et très différentes les unes des autres (on doit pouvoir écrire 10 phrases distinctes).\n"
+        "Ne répète pas ces questions déjà utilisées : " + " | ".join(deja) + "\n"
+        'Réponds uniquement en JSON : [{"theme": "Arbitrage", "question": "…", "bas": "sens du 1", "haut": "sens du 10"}, ...]'
+    )
+    try:
+        data = await gemini_json(prompt, temperature=0.95)
+    except Exception as e:
+        print(f"⚠️ Gemini (top10) : {e}")
+        return 0
+    connus = {q[1].lower() for q in top10_pool()}
+    c = top10_cache()
+    liste = [list(q) for q in c.get("gemini", [])]
+    ajoutes = 0
+    for it in data if isinstance(data, list) else []:
+        try:
+            q = [str(it["theme"]).strip()[:40], str(it["question"]).strip(), str(it["bas"]).strip(), str(it["haut"]).strip()]
+        except (KeyError, TypeError):
+            continue
+        if all(q) and 15 <= len(q[1]) <= 200 and len(q[2]) <= 80 and len(q[3]) <= 80 and q[1].lower() not in connus:
+            liste.append(q); connus.add(q[1].lower()); ajoutes += 1
+    if ajoutes:
+        c["gemini"] = liste
+        _json_ecrire(T10_QUESTIONS_FICHIER, c)
+    return ajoutes
+
+
+# ---------- calcul des points ----------
+def top10_points_ecart(d: int) -> int:
+    """10 si bien placé, 5 à une place, −5 à deux places, −10 à trois places ou plus."""
+    return 10 if d == 0 else 5 if d == 1 else -5 if d == 2 else -10
+
+
+def top10_calculer(nombres: dict, ordre: list):
+    """`ordre` : uids classés par le meneur, du plus bas au plus haut. Renvoie (vrai ordre, {uid: (points, place classée, vraie place, écart)})."""
+    vrai = sorted(ordre, key=lambda u: nombres[u])
+    res = {}
+    for pos, u in enumerate(ordre):
+        v = vrai.index(u)
+        res[u] = (top10_points_ecart(abs(pos - v)), pos, v, abs(pos - v))
+    return vrai, res
+
+
+def top10_score_meneur(points: list) -> int:
+    """2 × la moyenne des points de TOUS les joueurs classés (le meneur compris), arrondi au supérieur."""
+    return -((-2 * sum(points)) // len(points)) if points else 0
+
+
+def top10_meneurs(eligibles: list) -> list:
+    """Chaque meneur possible mène exactement 2 fois : deux tirages complets, sans même meneur deux manches de suite."""
+    a = list(eligibles); random.shuffle(a)
+    for _ in range(100):
+        b = list(eligibles); random.shuffle(b)
+        if len(eligibles) < 2 or b[0] != a[-1]:
+            return a + b
+    return a + b
+
+
+def top10_lettre(i: int) -> str:
+    return "ABCDEFGHIJ"[i]
+
+
+# ---------- sauvegarde ----------
+def top10_charger_tout() -> dict:
+    try:
+        with open(T10_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def top10_ecrire_tout(data: dict):
+    try:
+        tmp = T10_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, T10_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de sauvegarder la partie de Top 10 : {e}")
+
+
+def top10_oublier(channel_id: int):
+    data = top10_charger_tout()
+    if data.pop(str(channel_id), None) is not None:
+        top10_ecrire_tout(data)
+
+
+def top10_sauvegardes() -> dict:
+    return top10_charger_tout()
+
+
+class Top10Partie:
+    """État d'une partie de Top 10, recopié dans un fichier à chaque changement (elle survit à un redémarrage du bot)."""
+    def __init__(self, channel, joueurs, exclus, meneurs, t_phrase, t_classement, lanceur_id):
+        self.channel = channel
+        self.joueurs = joueurs                  # membres
+        self.exclus = set(exclus)               # ids qui ne peuvent pas être meneurs
+        self.meneurs = list(meneurs)            # ids, un par manche
+        self.t_phrase, self.t_classement = t_phrase, t_classement
+        self.lanceur_id = lanceur_id
+        self.rang = 0                           # index de la manche en cours
+        self.totaux = {m.id: 0 for m in joueurs}
+        self.manche = None                      # dict de la manche en cours (voir top10_nouvelle_manche)
+        self.questions = []                     # une question par manche : [thème, question, bas, haut]
+        self.panel = None                       # message public de la phase en cours
+        self.evt = asyncio.Event()              # tous les joueurs ont écrit
+        self.classe_evt = asyncio.Event()       # le meneur a validé son classement
+
+    def par_id(self):
+        return {m.id: m for m in self.joueurs}
+
+    def vers_dict(self) -> dict:
+        m = self.manche
+        manche = None
+        if m is not None:
+            manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "classe_id": m.get("classe_id"),
+                      "nombres": {str(u): n for u, n in m["nombres"].items()}, "phrases": {str(u): s for u, s in m["phrases"].items()},
+                      "melange": m["melange"], "ordre": m["ordre"]}
+        return {"channel": self.channel.id, "guild": getattr(getattr(self.channel, "guild", None), "id", None), "lanceur": self.lanceur_id,
+                "joueurs": [j.id for j in self.joueurs], "exclus": sorted(self.exclus), "meneurs": self.meneurs,
+                "t_phrase": self.t_phrase, "t_classement": self.t_classement, "rang": self.rang, "questions": self.questions,
+                "totaux": {str(u): p for u, p in self.totaux.items()}, "manche": manche}
+
+    def sauver(self):
+        data = top10_charger_tout()
+        data[str(self.channel.id)] = self.vers_dict()
+        top10_ecrire_tout(data)
+
+    @classmethod
+    def depuis_dict(cls, channel, joueurs, d):
+        p = cls(channel, joueurs, d["exclus"], d["meneurs"], d["t_phrase"], d["t_classement"], d["lanceur"])
+        p.rang, p.questions = d["rang"], d["questions"]
+        p.totaux = {m.id: d["totaux"].get(str(m.id), 0) for m in joueurs}
+        m = d.get("manche")
+        if m:
+            p.manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "classe_id": m.get("classe_id"),
+                        "nombres": {int(u): n for u, n in m["nombres"].items()}, "phrases": {int(u): s for u, s in m["phrases"].items()},
+                        "melange": list(m["melange"]), "ordre": list(m["ordre"])}
+        return p
+
+    def question(self):
+        return self.questions[self.rang]
+
+    def meneur_id(self):
+        return self.meneurs[self.rang]
+
+
+def top10_nouvelle_manche(partie):
+    """Tire un nombre différent (1 à 10) pour chaque joueur."""
+    nombres = dict(zip([j.id for j in partie.joueurs], random.sample(range(1, 11), len(partie.joueurs))))
+    return {"phase": "ecriture", "fin": 0.0, "panel_id": None, "classe_id": None, "nombres": nombres, "phrases": {}, "melange": [], "ordre": []}
+
+
+# ---------- phase 1 : chacun écrit sa phrase ----------
+class T10PhraseModal(discord.ui.Modal):
+    def __init__(self, partie, uid):
+        n = partie.manche["nombres"][uid]
+        super().__init__(title=f"Ton nombre : {n} / 10"[:45])
+        self.partie, self.uid = partie, uid
+        theme, question, bas, haut = partie.question()
+        self.phrase = discord.ui.TextInput(label=f"Ta phrase (ton nombre : {n})", default=partie.manche["phrases"].get(uid),
+                                           placeholder="Écris-la SANS donner ton nombre", max_length=90, min_length=3, required=True)
+        self.add_item(self.phrase)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        p = self.partie
+        if T10_PARTIES.get(p.channel.id) is not p or p.manche is None or p.manche["phase"] != "ecriture":
+            await interaction.response.send_message("⌛ Cette manche n'accepte plus de phrases.", ephemeral=True)
+            return
+        texte = " ".join(str(self.phrase.value).split()).replace("`", "'")
+        if re.search(r"\d", texte):
+            await interaction.response.send_message("❌ Pas de chiffres dans ta phrase : on ne doit pas deviner ton nombre en le lisant ! Réécris-la.", ephemeral=True)
+            return
+        p.manche["phrases"][self.uid] = texte
+        p.sauver()
+        if len(p.manche["phrases"]) >= len(p.manche["nombres"]):
+            p.evt.set()
+        await interaction.response.send_message(f"✅ Phrase enregistrée : « {texte} »\n*(tu peux la modifier tant que le temps n'est pas écoulé : reclique sur le bouton)*", ephemeral=True)
+        await top10_maj_panel(p)
+
+
+async def top10_maj_panel(partie):
+    if partie.panel is None or partie.manche is None or partie.manche["phase"] != "ecriture":
+        return
+    try:
+        await partie.panel.edit(content=top10_texte_panel(partie))
+    except discord.HTTPException:
+        pass
+
+
+def top10_texte_panel(partie) -> str:
+    m = partie.manche
+    par = partie.par_id()
+    lignes = [f"{'✅' if j.id in m['phrases'] else '⏳'} {j.display_name}" for j in partie.joueurs]
+    return (f"🔟 **Manche {partie.rang + 1}/{len(partie.meneurs)}** — meneur : {par[partie.meneur_id()].mention}\n"
+            f"✍️ **Phrases reçues : {len(m['phrases'])}/{len(m['nombres'])}**\n" + "\n".join(lignes))
+
+
+def top10_embed_question(partie):
+    theme, question, bas, haut = partie.question()
+    par = partie.par_id()
+    e = discord.Embed(title=f"🔟 {theme}", description=f"**{question}**", color=discord.Color.orange())
+    e.add_field(name="📏 L'échelle", value=f"**1** = {bas}\n**10** = {haut}", inline=False)
+    e.add_field(name="🎲 Comment jouer",
+                value=("Clique sur **Écrire ma phrase** : je te donne **ton nombre** (le tien seulement, tous sont différents). "
+                       "Écris **une phrase** qui correspond à ce nombre sur l'échelle, **sans écrire le chiffre**. "
+                       f"Ensuite {par[partie.meneur_id()].mention} (le meneur) classera toutes les phrases du plus bas au plus haut."), inline=False)
+    return e
+
+
+class T10PhraseView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Écrire ma phrase", emoji="✍️", style=discord.ButtonStyle.primary, custom_id="t10:phrase")
+    async def bouton_phrase(self, interaction: discord.Interaction, button):
+        p = T10_PARTIES.get(interaction.channel.id)
+        if p is None or p.manche is None:
+            await interaction.response.send_message("ℹ️ Ce jeu n'est plus actif (le bot a redémarré ou la partie est finie).", ephemeral=True)
+            return
+        if p.manche["phase"] != "ecriture":
+            await interaction.response.send_message("⌛ Le temps pour écrire est écoulé.", ephemeral=True)
+            return
+        if interaction.user.id not in p.manche["nombres"]:
+            await interaction.response.send_message("⛔ Tu ne joues pas dans cette partie.", ephemeral=True)
+            return
+        await interaction.response.send_modal(T10PhraseModal(p, interaction.user.id))
+
+
+# ---------- phase 2 : le meneur classe ----------
+def top10_embed_phrases(partie):
+    m = partie.manche
+    theme, question, bas, haut = partie.question()
+    par = partie.par_id()
+    lignes = [f"**{top10_lettre(i)}.** « {m['phrases'][u]} »" for i, u in enumerate(m["melange"])]
+    e = discord.Embed(title=f"🔟 {theme} — les phrases (anonymes)", description=f"**{question}**\n\n" + "\n".join(lignes),
+                      color=discord.Color.blurple())
+    e.add_field(name="📏 L'échelle", value=f"**1** = {bas}\n**10** = {haut}", inline=False)
+    e.add_field(name="🎯 À toi de jouer", value=f"{par[partie.meneur_id()].mention}, classe ces phrases **du nombre le plus BAS au nombre le plus HAUT**.", inline=False)
+    return e
+
+
+class T10RangView(View):
+    """Panneau privé du meneur : il place les phrases une à une (de la plus basse à la plus haute)."""
+    def __init__(self, partie):
+        super().__init__(timeout=900)
+        self.partie = partie
+        self.construire()
+
+    def texte(self) -> str:
+        p, m = self.partie, self.partie.manche
+        theme, question, bas, haut = p.question()
+        lettre = {u: top10_lettre(i) for i, u in enumerate(m["melange"])}
+        mon = m["nombres"].get(p.meneur_id())
+        lignes = [f"**{k}.** {lettre[u]}. « {m['phrases'][u]} »" for k, u in enumerate(m["ordre"], 1)]
+        k = len(m["ordre"])
+        reste = len(m["melange"]) - k
+        entete = (f"🎯 **Classe les phrases du nombre le plus BAS (1 = {bas}) au plus HAUT (10 = {haut}).**\n"
+                  + (f"ℹ️ Ta propre phrase est dans la liste (ton nombre : **{mon}**).\n" if mon else "") + "\n")
+        corps = "\n".join(lignes) if lignes else "*Aucune phrase placée.*"
+        if reste:
+            corps += f"\n\n➡️ Choisis la phrase n°**{k + 1}** (du + bas au + haut) dans le menu."
+        else:
+            corps += "\n\n✅ Tout est placé. Relis, puis clique sur **Valider**."
+        return entete + corps
+
+    def construire(self):
+        self.clear_items()
+        p, m = self.partie, self.partie.manche
+        restantes = [u for u in m["melange"] if u not in m["ordre"]]
+        if restantes:
+            options = [discord.SelectOption(label=f"{top10_lettre(m['melange'].index(u))}. {m['phrases'][u]}"[:100], value=str(u)) for u in restantes]
+            sel = discord.ui.Select(placeholder=f"Phrase n°{len(m['ordre']) + 1} (du + bas au + haut)", options=options, row=0)
+            sel.callback = self.choisir
+            self.sel = sel
+            self.add_item(sel)
+        retirer = Button(label="Retirer la dernière", emoji="↩️", style=discord.ButtonStyle.secondary, row=1, disabled=not m["ordre"])
+        retirer.callback = self.retirer
+        self.add_item(retirer)
+        valider = Button(label="Valider mon classement", emoji="✅", style=discord.ButtonStyle.success, row=1, disabled=bool(restantes))
+        valider.callback = self.valider
+        self.add_item(valider)
+
+    def actif(self) -> bool:
+        p = self.partie
+        return T10_PARTIES.get(p.channel.id) is p and p.manche is not None and p.manche["phase"] == "classement"
+
+    async def choisir(self, interaction: discord.Interaction):
+        if not self.actif():
+            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
+            return
+        m = self.partie.manche
+        u = int(self.sel.values[0])
+        if u in m["melange"] and u not in m["ordre"]:
+            m["ordre"].append(u)
+            self.partie.sauver()
+        self.construire()
+        await interaction.response.edit_message(content=self.texte(), view=self)
+
+    async def retirer(self, interaction: discord.Interaction):
+        if not self.actif():
+            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
+            return
+        m = self.partie.manche
+        if m["ordre"]:
+            m["ordre"].pop()
+            self.partie.sauver()
+        self.construire()
+        await interaction.response.edit_message(content=self.texte(), view=self)
+
+    async def valider(self, interaction: discord.Interaction):
+        if not self.actif():
+            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
+            return
+        m = self.partie.manche
+        if len(m["ordre"]) != len(m["melange"]):
+            await interaction.response.send_message("⛔ Il reste des phrases à placer.", ephemeral=True)
+            return
+        self.partie.classe_evt.set()
+        await interaction.response.edit_message(content="✅ **Classement envoyé !** Révélation…", view=None)
+
+
+class T10ClasserView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Classer les phrases (meneur)", emoji="🎯", style=discord.ButtonStyle.success, custom_id="t10:classer")
+    async def bouton_classer(self, interaction: discord.Interaction, button):
+        p = T10_PARTIES.get(interaction.channel.id)
+        if p is None or p.manche is None or p.manche["phase"] != "classement":
+            await interaction.response.send_message("ℹ️ Plus de classement en cours ici (le bot a redémarré ou la manche est finie).", ephemeral=True)
+            return
+        if interaction.user.id != p.meneur_id():
+            await interaction.response.send_message("⛔ Seul le meneur de cette manche classe les phrases.", ephemeral=True)
+            return
+        vue = T10RangView(p)
+        await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
+
+
+# ---------- déroulement ----------
+async def top10_attendre(evt, fin):
+    try:
+        await asyncio.wait_for(evt.wait(), timeout=max(0.0, fin - time.time()))
+    except asyncio.TimeoutError:
+        pass
+
+
+async def top10_retirer_vue(msg):
+    try:
+        if msg is not None:
+            await msg.edit(view=None)
+    except discord.HTTPException:
+        pass
+
+
+async def top10_manche(partie, reprise=False):
+    channel, par = partie.channel, partie.par_id()
+    m = partie.manche
+    meneur = par[partie.meneur_id()]
+
+    # --- écriture ---
+    if m["phase"] == "ecriture":
+        partie.panel = None
+        if reprise and m.get("panel_id"):
+            try:
+                partie.panel = await channel.fetch_message(m["panel_id"])
+            except Exception:
+                partie.panel = None
+        if partie.panel is None:
+            partie.panel = await channel.send(content=top10_texte_panel(partie), embed=top10_embed_question(partie), view=T10PhraseView())
+            m["panel_id"] = partie.panel.id
+            m["fin"] = time.time() + partie.t_phrase * T10_UNITE
+        else:
+            await channel.send("♻️ La manche reprend : clique sur **Écrire ma phrase** (tes phrases déjà écrites sont conservées).")
+            m["fin"] = max(m["fin"], time.time() + T10_REPRISE_MIN)
+        partie.evt = asyncio.Event()
+        if len(m["phrases"]) >= len(m["nombres"]):
+            partie.evt.set()
+        partie.sauver()
+        await top10_attendre(partie.evt, m["fin"])
+        m["phase"] = "classement"
+        await top10_retirer_vue(partie.panel)
+        participants = [u for u in m["nombres"] if u in m["phrases"]]
+        absents = [par[u].mention for u in m["nombres"] if u not in m["phrases"]]
+        if absents:
+            await channel.send("⚠️ Pas de phrase de la part de " + ", ".join(absents) + " : ils ne sont pas dans cette manche (0 point).")
+        if len(participants) < 3:
+            await channel.send("😕 Moins de 3 phrases reçues : manche annulée.")
+            m["phase"] = "annulee"
+            return
+        random.shuffle(participants)
+        m["melange"], m["ordre"], m["fin"], m["classe_id"] = participants, [], 0.0, None
+        partie.sauver()
+
+    # --- classement par le meneur ---
+    if m["phase"] == "classement":
+        msg = None
+        if reprise and m.get("classe_id"):
+            try:
+                msg = await channel.fetch_message(m["classe_id"])
+            except Exception:
+                msg = None
+        if msg is None:
+            msg = await channel.send(content=f"🎯 {meneur.mention}, c'est à toi ! Tu as **{partie.t_classement} min**.",
+                                     embed=top10_embed_phrases(partie), view=T10ClasserView())
+            m["classe_id"] = msg.id
+            m["fin"] = time.time() + partie.t_classement * T10_UNITE
+        else:
+            await channel.send(f"♻️ {meneur.mention}, la manche reprend : clique à nouveau sur **Classer les phrases** (ton classement est conservé).")
+            m["fin"] = max(m["fin"], time.time() + T10_REPRISE_MIN)
+        partie.classe_evt = asyncio.Event()
+        partie.sauver()
+        await top10_attendre(partie.classe_evt, m["fin"])
+        await top10_retirer_vue(msg)
+        if len(m["ordre"]) != len(m["melange"]):
+            m["phase"] = "annulee"
+            await channel.send(f"⌛ {meneur.mention} n'a pas validé son classement à temps : manche annulée, personne ne marque de point.")
+            return
+        m["phase"] = "revele"
+
+    # --- révélation et points ---
+    if m["phase"] == "revele":
+        vrai, res = top10_calculer(m["nombres"], m["ordre"])
+        theme, question, bas, haut = partie.question()
+        lettre = {u: top10_lettre(i) for i, u in enumerate(m["melange"])}
+        lignes = []
+        for rang, u in enumerate(vrai, 1):
+            pts, pos, v, d = res[u]
+            etiquette = f"+{pts}" if pts > 0 else str(pts)
+            note = "🎯 pile au bon endroit" if d == 0 else f"placé en {pos + 1}ᵉ au lieu de {v + 1}ᵉ"
+            if u == meneur.id:
+                lignes.append(f"**{m['nombres'][u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention} *(meneur : {note}, compte dans sa moyenne)*")
+            else:
+                lignes.append(f"**{m['nombres'][u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention} : {note} → **{etiquette} pts**")
+                partie.totaux[u] = partie.totaux.get(u, 0) + pts
+        tous_pts = [res[u][0] for u in res]
+        score_meneur = top10_score_meneur(tous_pts)
+        partie.totaux[meneur.id] = partie.totaux.get(meneur.id, 0) + score_meneur
+        moyenne = sum(tous_pts) / len(tous_pts)
+        embed = discord.Embed(title=f"🔟 Résultat — manche {partie.rang + 1}/{len(partie.meneurs)} · {theme}",
+                              description="**Le vrai classement (du 1 au 10) :**\n" + "\n".join(lignes), color=discord.Color.green())
+        embed.add_field(name=f"🎤 Meneur : {meneur.display_name}",
+                        value=f"Moyenne des joueurs : **{moyenne:.1f}** → 2 × moyenne = **{score_meneur:+d} pts**", inline=False)
+        await channel.send(embed=embed)
+        m["phase"] = "fini"
+
+
+async def top10_derouler(partie, reprise=False):
+    channel = partie.channel
+    par = partie.par_id()
+    total = len(partie.meneurs)
+    premiere = True
+    while partie.rang < total:
+        if partie.manche is None:
+            if not premiere:
+                await asyncio.sleep(2)
+            partie.manche = top10_nouvelle_manche(partie)
+            top10_marquer_vue(partie.question()[1])
+            partie.sauver()
+        await top10_manche(partie, reprise and premiere)
+        premiere = False
+        partie.manche = None
+        partie.rang += 1
+        partie.sauver()
+        if partie.rang < total:
+            vue = ChiffresSuivantView(partie.lanceur_id)
+            msg = await channel.send("➡️ Quand tout le monde a vu les résultats, clique pour lancer la manche suivante.", view=vue)
+            try:
+                await asyncio.wait_for(vue.event.wait(), timeout=T10_ATTENTE_SUIVANTE)
+            except asyncio.TimeoutError:
+                await top10_retirer_vue(msg)
+
+    medailles = ["🥇", "🥈", "🥉"]
+    classement = sorted(partie.totaux.items(), key=lambda x: x[1], reverse=True)
+    lignes = [f"{medailles[i] if i < 3 else '▫️'} {par[uid].mention} — **{pts}** pt(s)" for i, (uid, pts) in enumerate(classement)]
+    await channel.send(embed=discord.Embed(title="🏆 Classement final — Top 10 foot",
+                                           description="Total = points de joueur + points de meneur.\n\n" + "\n".join(lignes), color=discord.Color.gold()))
+    top10_oublier(channel.id)
+
+
+async def top10_executer(partie, reprise=False):
+    channel = partie.channel
+    T10_PARTIES[channel.id] = partie
+    try:
+        await top10_derouler(partie, reprise)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : un redémarrage du bot interrompt la tâche et la partie doit pouvoir reprendre)
+        if T10_PARTIES.get(channel.id) is partie:
+            T10_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+_top10_reprise_faite = False
+
+
+async def top10_reprendre(bot_instance):
+    """Au démarrage du bot : relance les parties de Top 10 qui étaient en cours."""
+    global _top10_reprise_faite
+    if _top10_reprise_faite:
+        return
+    _top10_reprise_faite = True
+    for cid, d in list(top10_charger_tout().items()):
+        try:
+            channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
+            joueurs = []
+            for uid in d["joueurs"]:
+                mb = channel.guild.get_member(uid)
+                if mb is None:
+                    try:
+                        mb = await channel.guild.fetch_member(uid)
+                    except Exception:
+                        mb = None
+                if mb is not None:
+                    joueurs.append(mb)
+            if len(joueurs) != len(d["joueurs"]):
+                raise RuntimeError("joueurs introuvables")
+            partie = Top10Partie.depuis_dict(channel, joueurs, d)
+        except Exception as e:
+            print(f"⚠️ Partie de Top 10 non reprise (salon {cid}) : {e}")
+            top10_oublier(int(cid))
+            continue
+        if channel.id in parties_en_cours:
+            continue
+        parties_en_cours.add(channel.id)
+        try:
+            await channel.send("♻️ **Le bot a redémarré : le Top 10 reprend là où il en était.**\n" + " ".join(j.mention for j in joueurs))
+        except discord.HTTPException:
+            pass
+        tache = asyncio.create_task(top10_executer(partie, reprise=True))
+        parties_taches[channel.id] = (tache, d["lanceur"])
+        print(f"♻️ Top 10 repris dans le salon {cid}")
+
+
+@bot.tree.command(name="top10", description="Top 10 foot (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(
+    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un",
+    pas_meneur_1="(Optionnel) un joueur qui ne pourra pas être meneur",
+    pas_meneur_2="(Optionnel) un autre joueur qui ne pourra pas être meneur",
+    pas_meneur_3="(Optionnel) un autre joueur qui ne pourra pas être meneur",
+    temps_phrase="Minutes laissées pour écrire sa phrase (défaut : 3)",
+    temps_classement="Minutes laissées au meneur pour classer (défaut : 4)"
+)
+async def slash_top10(
+    interaction: discord.Interaction,
+    role: discord.Role = None,
+    pas_meneur_1: discord.Member = None,
+    pas_meneur_2: discord.Member = None,
+    pas_meneur_3: discord.Member = None,
+    temps_phrase: app_commands.Range[int, 1, 15] = 3,
+    temps_classement: app_commands.Range[int, 1, 15] = 4
+):
+    # Commande réservée aux orgas : aux autres on ne dévoile rien.
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    if not await reserver_salon(interaction):
+        return
+
+    channel = interaction.channel
+    partie = None
+    try:
+        joueurs = await jeu_choisir_joueurs(interaction, "🔟 **Top 10 foot**", [], role_membres, 3, T10_MAX_JOUEURS)
+        if joueurs is None:
+            return
+        exclus = {m.id for m in (pas_meneur_1, pas_meneur_2, pas_meneur_3) if m is not None} & {j.id for j in joueurs}
+        eligibles = [j.id for j in joueurs if j.id not in exclus]
+        if len(eligibles) < 2:
+            await channel.send("⛔ Il faut au moins **2 joueurs** qui peuvent être meneur : la partie est annulée.")
+            return
+        random.shuffle(joueurs)
+        meneurs = top10_meneurs(eligibles)
+        # assez de questions fraîches pour toute la partie : on en demande à Gemini si besoin
+        if len(top10_non_vues()) < len(meneurs) + 10:
+            try:
+                await asyncio.wait_for(top10_enrichir(), timeout=75)
+            except Exception:
+                pass
+        frais = top10_non_vues()
+        random.shuffle(frais)
+        questions = [list(q) for q in (frais * (len(meneurs) // max(1, len(frais)) + 1))[:len(meneurs)]]
+        partie = Top10Partie(channel, joueurs, exclus, meneurs, temps_phrase, temps_classement, interaction.user.id)
+        partie.questions = questions
+        T10_PARTIES[channel.id] = partie
+        par = partie.par_id()
+        await channel.send(
+            f"🔟⚽ **TOP 10 FOOT**\n{' '.join(j.mention for j in joueurs)}\n\n"
+            f"À chaque manche : un **thème**, une **question** drôle et une **échelle de 1 à 10**. Chacun reçoit **un nombre différent** et écrit **une phrase** qui y correspond "
+            f"(sans écrire le chiffre). Le **meneur** de la manche classe ensuite les phrases (anonymes) du nombre le plus bas au plus haut.\n"
+            f"• Les autres : 🎯 **+10 pts** si tu es exactement à ta place · **+5** à une place d'écart · **−5** à deux · **−10** à trois ou plus.\n"
+            f"• Le meneur : **2 × la moyenne** des points de tous les joueurs (sa propre phrase comprise).\n"
+            f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total."
+            + (f"\n🚫 Ne peuvent pas être meneurs : {', '.join(par[u].display_name for u in sorted(exclus))}." if exclus else "")
+            + f"\n⏳ {temps_phrase} min pour écrire · {temps_classement} min pour classer.")
+        partie.sauver()
+        await top10_derouler(partie)
+    finally:
+        if partie is not None and T10_PARTIES.get(channel.id) is partie:
+            T10_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
 
 
 bot.run(TOKEN)
