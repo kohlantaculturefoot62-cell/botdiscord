@@ -5216,7 +5216,7 @@ def top10_texte_panel(partie) -> str:
     m = partie.manche
     par = partie.par_id()
     lignes = [f"{'✅' if j.id in m['phrases'] else '⏳'} {j.display_name}" for j in partie.joueurs]
-    return (f"🔟 **Manche {partie.rang + 1}/{len(partie.meneurs)}** — meneur : {par[partie.meneur_id()].mention}\n"
+    return (f"🔟 **Manche {partie.rang + 1}/{len(partie.meneurs)}** — le meneur sera révélé quand toutes les phrases seront écrites 🤫\n"
             f"✍️ **Phrases reçues : {len(m['phrases'])}/{len(m['nombres'])}**\n" + "\n".join(lignes))
 
 
@@ -5228,7 +5228,7 @@ def top10_embed_question(partie):
     e.add_field(name="🎲 Comment jouer",
                 value=("Clique sur **Écrire ma phrase** : je te donne **ton nombre** (le tien seulement, tous sont différents). "
                        "Écris **une phrase** qui correspond à ce nombre sur l'échelle, **sans écrire le chiffre**. "
-                       f"Ensuite {par[partie.meneur_id()].mention} (le meneur) classera toutes les phrases du plus bas au plus haut."), inline=False)
+                       "Ensuite un **meneur** (tu ne sais pas qui : il est révélé après l'écriture, et il écrit aussi une phrase) classera toutes les phrases du plus bas au plus haut."), inline=False)
     return e
 
 
@@ -5617,7 +5617,6 @@ async def slash_top10(
             f"• Les autres : 🎯 **+10 pts** si tu es exactement à ta place · **+5** à une place d'écart · **−5** à deux · **−10** à trois ou plus.\n"
             f"• Le meneur : **2 × la moyenne** des points de tous les joueurs (sa propre phrase comprise).\n"
             f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total."
-            + (f"\n🚫 Ne peuvent pas être meneurs : {', '.join(par[u].display_name for u in sorted(exclus))}." if exclus else "")
             + f"\n⏳ {temps_phrase} min pour écrire · {temps_classement} min pour classer.")
         partie.sauver()
         await top10_derouler(partie)
