@@ -3071,6 +3071,9 @@ def _codenames_construire_base():
 
 
 CODENAMES_BASE = _codenames_construire_base()
+# mots trop généraux ou sans rapport avec le foot : jamais dans les grilles
+CODENAMES_INTERDITS = set(['Conseil de discipline', 'Abonnement', 'Album', 'Appel', 'Cage', 'Cerceau', 'Chambrage', 'Chevauchée', 'Éclairage', 'Échelle', 'Jeu à treize', 'Mini-but', 'Raid', 'Sentinelle', 'Râteau', 'Sauvetage', 'Vignette', 'Cuisse', 'Capuche', 'Grenade', 'Gamelle', 'Piston', 'Plot', 'Stage', 'Centenaire', 'Surface', 'Cadre', 'Clause', 'Ligament', 'Bloc', 'Billet', 'Buvette', 'Calendrier', 'Pépite', 'Short', 'Loge', 'Passeur', 'Pivot', 'Convocation', 'Fanion', 'Idole', 'Numéro', 'Légende', 'Turnover', 'Rotation', 'Sponsor', 'Formation', 'Score', 'Tennis-ballon', 'Pyrotechnie', 'Contrat', 'Trêve', 'Chrono', 'Fédération', 'Équipementier', 'Tunnel'])
+CODENAMES_BASE = [m for m in CODENAMES_BASE if m not in CODENAMES_INTERDITS]
 CODENAMES_UTILISES_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codenames_mots_utilises.json")
 
 
@@ -3427,6 +3430,85 @@ class CodenamesTour:
         self.partie.sauver()
 
 
+def codenames_png(mots, couleurs) -> bytes:
+    """Image de la grille de l'espion : 4×4 cartes colorées (rouge / blanc / noir), un repère par couleur dans le coin."""
+    CW, CH, G, MX = 250, 128, 14, 36
+    W = 2 * MX + 4 * CW + 3 * G
+    TOP, BAS = 96, 92
+    H = TOP + 4 * CH + 3 * G + BAS
+    img = Image.new("RGB", (W, H), (24, 26, 32))
+    d = ImageDraw.Draw(img)
+    d.text((W // 2, 38), "TA GRILLE", font=sqt_police(40), fill=(240, 240, 245), anchor="mm")
+    d.text((W // 2, 74), "toi seul la vois — fais deviner les mots rouges", font=sqt_police(20), fill=(150, 154, 170), anchor="mm")
+    teintes = {"O": ((214, 48, 58), (150, 24, 34), (255, 255, 255)),
+               "B": ((233, 226, 206), (178, 170, 146), (40, 40, 46)),
+               "N": ((34, 36, 42), (96, 98, 110), (255, 255, 255))}
+    for i, mot in enumerate(mots):
+        r, c = divmod(i, 4)
+        x0, y0 = MX + c * (CW + G), TOP + r * (CH + G)
+        fond, bord, texte = teintes[couleurs[i]]
+        d.rounded_rectangle((x0 + 3, y0 + 5, x0 + CW + 3, y0 + CH + 5), 18, fill=(12, 13, 17))            # ombre
+        d.rounded_rectangle((x0, y0, x0 + CW, y0 + CH), 18, fill=fond, outline=bord, width=4)
+        # repère de couleur (utile aussi si on distingue mal les couleurs) : disque = rouge, anneau = blanc, croix = noir
+        cx, cy = x0 + 26, y0 + 26
+        if couleurs[i] == "O":
+            d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), fill=(255, 255, 255))
+        elif couleurs[i] == "B":
+            d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(110, 104, 88), width=3)
+        else:
+            d.line((cx - 8, cy - 8, cx + 8, cy + 8), fill=(255, 90, 90), width=4)
+            d.line((cx - 8, cy + 8, cx + 8, cy - 8), fill=(255, 90, 90), width=4)
+        # mot : une ligne si possible, sinon on réduit la police puis on coupe en deux lignes
+        largeur = CW - 28
+        taille = 36
+        lignes = [mot]
+        while taille > 20 and d.textlength(mot, font=sqt_police(taille)) > largeur:
+            taille -= 2
+        if d.textlength(mot, font=sqt_police(taille)) > largeur and " " in mot:
+            mots_ = mot.split(" ")
+            meilleur = None
+            for k in range(1, len(mots_)):
+                a_, b_ = " ".join(mots_[:k]), " ".join(mots_[k:])
+                pire = max(d.textlength(a_, font=sqt_police(26)), d.textlength(b_, font=sqt_police(26)))
+                if meilleur is None or pire < meilleur[0]:
+                    meilleur = (pire, [a_, b_])
+            lignes, taille = meilleur[1], 26
+        while taille > 12 and max(d.textlength(l, font=sqt_police(taille)) for l in lignes) > largeur:
+            taille -= 1
+        h = taille + 6
+        y = y0 + CH // 2 + 8 - (len(lignes) - 1) * h // 2
+        for k, l in enumerate(lignes):
+            d.text((x0 + CW // 2, y + k * h), l, font=sqt_police(taille), fill=texte, anchor="mm")
+    # légende
+    y = TOP + 4 * CH + 3 * G + 40
+    nb = {k: couleurs.count(k) for k in "OBN"}
+    elements = [("O", f"{nb['O']} à faire deviner"), ("B", f"{nb['B']} blancs"), ("N", f"{nb['N']} noirs : à éviter absolument !")]
+    largeurs = [60 + d.textlength(t, font=sqt_police(24)) for _, t in elements]
+    x = (W - sum(largeurs) - 40 * (len(elements) - 1)) / 2
+    for (k, t), lw in zip(elements, largeurs):
+        fond, bord, _ = teintes[k]
+        d.rounded_rectangle((x, y - 16, x + 44, y + 16), 7, fill=fond, outline=bord, width=3)
+        d.text((x + 56, y), t, font=sqt_police(24), fill=(225, 226, 232), anchor="lm")
+        x += lw + 40
+    sortie = io.BytesIO()
+    img.save(sortie, "PNG")
+    return sortie.getvalue()
+
+
+class CodenamesApercuView(View):
+    """Ta grille sous forme de plateau : un bouton coloré par mot (rouge / gris / bleu avec ☠️). Les boutons ne font rien."""
+    def __init__(self, mots, couleurs):
+        super().__init__(timeout=600)
+        styles = {"O": discord.ButtonStyle.danger, "B": discord.ButtonStyle.secondary, "N": discord.ButtonStyle.primary}
+        for i, mot in enumerate(mots):
+            b = Button(label=mot[:80], emoji="☠️" if couleurs[i] == "N" else None, style=styles[couleurs[i]], row=i // 4)
+            b.callback = self.rien
+            self.add_item(b)
+
+    async def rien(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+
+
 def codenames_grille_texte(mots, couleurs, revele=None) -> str:
     """Grille 4×4 en texte. Si `revele` est None : toutes les couleurs sont montrées (vue espion / résultat)."""
     lignes = []
@@ -3520,11 +3602,24 @@ class CodenamesPanel(View):
             await interaction.response.send_message("⛔ Tu ne participes pas à cette partie.", ephemeral=True)
             return
         mots, couleurs = p.grilles[interaction.user.id]
+        if SQT_PIL:                                         # image de la grille (Pillow) ; sinon plateau de boutons colorés
+            try:
+                await interaction.response.defer(ephemeral=True)
+                octets = await asyncio.to_thread(codenames_png, mots, couleurs)
+                embed = discord.Embed(color=discord.Color.dark_red())
+                embed.set_image(url="attachment://grille.png")
+                await interaction.followup.send(embed=embed, file=discord.File(io.BytesIO(octets), filename="grille.png"), ephemeral=True)
+                return
+            except Exception as e:
+                print(f"⚠️ Image de la grille Codenames impossible : {e!r}")
+                await interaction.followup.send(
+                    "🗂️ **Ta grille** (toi seul la vois)\n🟥 **rouge** = à faire deviner · ⬜ **gris** = blanc · ☠️ **bleu** = NOIR (à éviter absolument !)",
+                    view=CodenamesApercuView(mots, couleurs), ephemeral=True)
+                return
         await interaction.response.send_message(
             "🗂️ **Ta grille** (toi seul la vois)\n"
-            "🟥 = à faire deviner (8) · ⬜ = blanc (5) · ⬛ = noir (3, à éviter absolument !)\n\n"
-            + codenames_grille_texte(mots, couleurs),
-            ephemeral=True)
+            "🟥 **rouge** = à faire deviner (8) · ⬜ **gris** = blanc (5) · ☠️ **bleu** = NOIR (3, à éviter absolument !)",
+            view=CodenamesApercuView(mots, couleurs), ephemeral=True)
 
     @discord.ui.button(label="Envoyer mon indice", emoji="✍️", style=discord.ButtonStyle.success, custom_id="codenames:indice")
     async def bouton_indice(self, interaction: discord.Interaction, button):
