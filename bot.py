@@ -87,7 +87,7 @@ class KohLantaBot(commands.Bot):
         self.add_view(SqtResolutionView())
         self.add_view(SqtDebriefView())
         self.add_view(T10PhraseView())
-        self.add_view(T10ClasserView())
+        self.add_view(T10NoterView())
 
     async def on_ready(self):
         await restore_state_from_discord(self)
@@ -3869,10 +3869,10 @@ async def codenames_reprendre(bot_instance):
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.describe(
-    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un",
+    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic",
     temps_indice="Minutes laissées à chaque espion pour envoyer son indice (défaut : 5)",
     temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)",
-    blanc_continue="Option : un mot ⬜ ne met pas fin au tour, mais les 🟥 trouvés ensuite ne valent que 50 pts au lieu de 100"
+    blanc_continue="Option : un ⬜ ne finit pas le tour, mais les 🟥 suivants ne valent que 50 pts"
 )
 async def slash_codenames(
     interaction: discord.Interaction,
@@ -3995,9 +3995,9 @@ SQT_ETIQUETTES = "ABCDE"
 try:                                                  # rendu en image si Pillow est installé (requirements.txt), sinon rendu texte
     from PIL import Image, ImageDraw, ImageFont
     SQT_PIL = True
-except ImportError:
+except Exception as _e_pil:
     SQT_PIL = False
-    print("❌ Pillow n'est pas installé : ajoute « Pillow » dans requirements.txt (Squaretwist utilise le rendu texte en attendant).")
+    print(f"❌ Pillow est introuvable ou inutilisable ({_e_pil!r}) : ajoute « Pillow » dans requirements.txt (Squaretwist utilise le rendu texte en attendant).")
 
 SQT_EXTRA = """
 Chaussure, Gazon, Sueur, Victoire, Larmes, Fête, Klaxon, Drapeau, Foule, Rêve, Espoir, Pression, Bagarre, Boue, Neige, Pluie,
@@ -4889,7 +4889,7 @@ async def sqt_reprendre(bot_instance):
 
 
 @bot.tree.command(name="squaretwist", description="🔲 Squaretwist : jeu coopératif de cartes à indices (2 à 10 joueurs)")
-@app_commands.describe(role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un")
+@app_commands.describe(role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic")
 async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role = None):
     guild = interaction.guild
     if guild is None:
@@ -4927,8 +4927,9 @@ async def slash_squaretwist(interaction: discord.Interaction, role: discord.Role
 # 🔟 TOP 10 FOOT — ÉPREUVE RÉSERVÉE AUX ORGAS (/top10, commande cachée, absente de /jeux)
 # ==========================================================
 # Un thème + une question + une échelle de 1 à 10 (ex. « 1 = phrase cordiale · 10 = phrase très problématique »).
-# Chaque joueur reçoit un nombre (tous différents) et écrit UNE phrase qui correspond à ce nombre. Un meneur tiré au sort
-# classe ensuite les phrases (anonymes) de la plus basse à la plus haute. Chacun gagne selon l'écart avec sa vraie place.
+# Chaque joueur reçoit un nombre (tous différents) et écrit UNE phrase qui correspond à ce nombre. Un meneur tiré au sort note
+# ensuite chaque phrase des autres (anonymes) de 1 à 10 : un auteur gagne des points quand la note du meneur est proche de son
+# vrai nombre, et le meneur gagne 2 × la moyenne des points que ses notes ont rapportés.
 T10_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "top10_parties.json")
 T10_QUESTIONS_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "top10_questions.json")
 T10_PARTIES = {}                # salon -> partie en cours (en mémoire, recopiée dans T10_FICHIER)
@@ -5051,23 +5052,36 @@ async def top10_enrichir(nb=15):
 
 # ---------- calcul des points ----------
 def top10_points_ecart(d: int) -> int:
-    """10 si bien placé, 5 à une place, −5 à deux places, −10 à trois places ou plus."""
-    return 10 if d == 0 else 5 if d == 1 else -5 if d == 2 else -10
+    """Points qu'une note rapporte à l'AUTEUR de la phrase selon l'écart avec son vrai nombre : exact +10, 1 d'écart +5, 2 → 0, 3 → −5, 4 ou plus → −10."""
+    return 10 if d == 0 else 5 if d == 1 else 0 if d == 2 else -5 if d == 3 else -10
 
 
-def top10_calculer(nombres: dict, ordre: list):
-    """`ordre` : uids classés par le meneur, du plus bas au plus haut. Renvoie (vrai ordre, {uid: (points, place classée, vraie place, écart)})."""
-    vrai = sorted(ordre, key=lambda u: nombres[u])
-    res = {}
-    for pos, u in enumerate(ordre):
-        v = vrai.index(u)
-        res[u] = (top10_points_ecart(abs(pos - v)), pos, v, abs(pos - v))
-    return vrai, res
+def top10_calculer_notes(vrais: dict, notes: dict):
+    """`vrais` : {auteur: vrai nombre} des joueurs ayant écrit ; `notes` : {noteur: {auteur: note}}.
+    Renvoie (recues {auteur: [(noteur, note, points)]}, pts_auteur {auteur: somme}, pts_noteur {noteur: 2 × moyenne arrondie au supérieur})."""
+    recues = {a: [] for a in vrais}
+    par_noteur = {}
+    for r, ns in notes.items():
+        if r not in vrais:
+            continue
+        for a, note in ns.items():
+            if a == r or a not in vrais or not isinstance(note, int) or not 1 <= note <= 10:
+                continue
+            pts = top10_points_ecart(abs(note - vrais[a]))
+            recues[a].append((r, note, pts))
+            par_noteur.setdefault(r, []).append(pts)
+    pts_auteur = {a: sum(p for _, _, p in l) for a, l in recues.items()}
+    pts_noteur = {r: top10_score_noteur(l) for r, l in par_noteur.items()}
+    return recues, pts_auteur, pts_noteur
 
 
-def top10_score_meneur(points: list) -> int:
-    """2 × la moyenne des points de TOUS les joueurs classés (le meneur compris), arrondi au supérieur."""
+def top10_score_noteur(points: list) -> int:
+    """Celui qui note gagne 2 × la moyenne des points que ses notes ont rapportés (arrondi au supérieur)."""
     return -((-2 * sum(points)) // len(points)) if points else 0
+
+
+def top10_lettre(i: int) -> str:
+    return "ABCDEFGHIJ"[i]
 
 
 def top10_meneurs(eligibles: list) -> list:
@@ -5078,10 +5092,6 @@ def top10_meneurs(eligibles: list) -> list:
         if len(eligibles) < 2 or b[0] != a[-1]:
             return a + b
     return a + b
-
-
-def top10_lettre(i: int) -> str:
-    return "ABCDEFGHIJ"[i]
 
 
 # ---------- sauvegarde ----------
@@ -5116,12 +5126,13 @@ def top10_sauvegardes() -> dict:
 
 class Top10Partie:
     """État d'une partie de Top 10, recopié dans un fichier à chaque changement (elle survit à un redémarrage du bot)."""
-    def __init__(self, channel, joueurs, exclus, meneurs, t_phrase, t_classement, lanceur_id):
+    def __init__(self, channel, joueurs, exclus, meneurs, t_phrase, t_note, lanceur_id):
         self.channel = channel
         self.joueurs = joueurs                  # membres
         self.exclus = set(exclus)               # ids qui ne peuvent pas être meneurs
         self.meneurs = list(meneurs)            # ids, un par manche
-        self.t_phrase, self.t_classement = t_phrase, t_classement
+        self.nb_manches = len(self.meneurs)
+        self.t_phrase, self.t_note = t_phrase, t_note
         self.lanceur_id = lanceur_id
         self.rang = 0                           # index de la manche en cours
         self.totaux = {m.id: 0 for m in joueurs}
@@ -5130,7 +5141,7 @@ class Top10Partie:
         self.questions = []                     # une question par manche : [thème, question, bas, haut]
         self.panel = None                       # message public de la phase en cours
         self.evt = asyncio.Event()              # tous les joueurs ont écrit
-        self.classe_evt = asyncio.Event()       # le meneur a validé son classement
+        self.notes_evt = asyncio.Event()        # tous les joueurs ont validé leurs notes
 
     def par_id(self):
         return {m.id: m for m in self.joueurs}
@@ -5139,12 +5150,13 @@ class Top10Partie:
         m = self.manche
         manche = None
         if m is not None:
-            manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "classe_id": m.get("classe_id"),
+            manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "notes_id": m.get("notes_id"),
                       "nombres": {str(u): n for u, n in m["nombres"].items()}, "phrases": {str(u): s for u, s in m["phrases"].items()},
-                      "melange": m["melange"], "ordre": m["ordre"]}
+                      "melange": m["melange"], "notes": {str(r): {str(a): n for a, n in ns.items()} for r, ns in m["notes"].items()},
+                      "valides": m["valides"]}
         return {"channel": self.channel.id, "guild": getattr(getattr(self.channel, "guild", None), "id", None), "lanceur": self.lanceur_id,
                 "joueurs": [j.id for j in self.joueurs], "exclus": sorted(self.exclus), "meneurs": self.meneurs,
-                "t_phrase": self.t_phrase, "t_classement": self.t_classement, "rang": self.rang, "questions": self.questions,
+                "t_phrase": self.t_phrase, "t_note": self.t_note, "rang": self.rang, "questions": self.questions,
                 "totaux": {str(u): p for u, p in self.totaux.items()}, "manche": manche,
                 "historique": {str(u): h for u, h in self.historique.items()}}
 
@@ -5155,15 +5167,16 @@ class Top10Partie:
 
     @classmethod
     def depuis_dict(cls, channel, joueurs, d):
-        p = cls(channel, joueurs, d["exclus"], d["meneurs"], d["t_phrase"], d["t_classement"], d["lanceur"])
+        p = cls(channel, joueurs, d["exclus"], d["meneurs"], d["t_phrase"], d["t_note"], d["lanceur"])
         p.rang, p.questions = d["rang"], d["questions"]
         p.historique = {int(u): list(h) for u, h in d.get("historique", {}).items()}
         p.totaux = {m.id: d["totaux"].get(str(m.id), 0) for m in joueurs}
         m = d.get("manche")
         if m:
-            p.manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "classe_id": m.get("classe_id"),
+            p.manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "notes_id": m.get("notes_id"),
                         "nombres": {int(u): n for u, n in m["nombres"].items()}, "phrases": {int(u): s for u, s in m["phrases"].items()},
-                        "melange": list(m["melange"]), "ordre": list(m["ordre"])}
+                        "melange": list(m["melange"]),
+                        "notes": {int(r): {int(a): n for a, n in ns.items()} for r, ns in m["notes"].items()}, "valides": list(m["valides"])}
         return p
 
     def question(self):
@@ -5192,7 +5205,7 @@ def top10_nouvelle_manche(partie):
     nombres = top10_tirer_nombres([j.id for j in partie.joueurs], partie.historique)
     for u, n in nombres.items():
         partie.historique.setdefault(u, []).append(n)
-    return {"phase": "ecriture", "fin": 0.0, "panel_id": None, "classe_id": None, "nombres": nombres, "phrases": {}, "melange": [], "ordre": []}
+    return {"phase": "ecriture", "fin": 0.0, "panel_id": None, "notes_id": None, "nombres": nombres, "phrases": {}, "melange": [], "notes": {}, "valides": []}
 
 
 # ---------- phase 1 : chacun écrit sa phrase ----------
@@ -5202,8 +5215,13 @@ class T10PhraseModal(discord.ui.Modal):
         super().__init__(title=f"Ton nombre : {n} / 10"[:45])
         self.partie, self.uid = partie, uid
         theme, question, bas, haut = partie.question()
-        self.phrase = discord.ui.TextInput(label=f"Ta phrase (ton nombre : {n})", default=partie.manche["phrases"].get(uid),
-                                           placeholder=f"1 = {bas} · 10 = {haut}"[:100], max_length=T10_MAX_CAR, min_length=3, required=True)
+        # champ d'information (texte prérempli, ignoré à l'envoi) : la question et l'échelle sont dans la boîte elle-même
+        self.info = discord.ui.TextInput(label="Question et échelle (ne pas modifier)", style=discord.TextStyle.paragraph, required=False,
+                                         default=f"{question}\n\n1 = {bas}\n10 = {haut}\n\n>>> TON NOMBRE : {n} <<<", max_length=1000)
+        self.add_item(self.info)
+        self.phrase = discord.ui.TextInput(label=f"Ta phrase pour le {n} / 10 (sans chiffre)"[:45], style=discord.TextStyle.paragraph,
+                                           default=partie.manche["phrases"].get(uid), placeholder="Écris ta phrase ici…",
+                                           max_length=T10_MAX_CAR, min_length=3, required=True)
         self.add_item(self.phrase)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -5234,49 +5252,20 @@ async def top10_maj_panel(partie):
 
 def top10_texte_panel(partie) -> str:
     m = partie.manche
-    par = partie.par_id()
     lignes = [f"{'✅' if j.id in m['phrases'] else '⏳'} {j.display_name}" for j in partie.joueurs]
-    return (f"🔟 **Manche {partie.rang + 1}/{len(partie.meneurs)}** — le meneur sera révélé quand toutes les phrases seront écrites 🤫\n"
+    return (f"🔟 **Manche {partie.rang + 1}/{partie.nb_manches}**\n"
             f"✍️ **Phrases reçues : {len(m['phrases'])}/{len(m['nombres'])}**\n" + "\n".join(lignes))
 
 
 def top10_embed_question(partie):
     theme, question, bas, haut = partie.question()
-    par = partie.par_id()
     e = discord.Embed(title=f"🔟 {theme}", description=f"**{question}**", color=discord.Color.orange())
     e.add_field(name="📏 L'échelle", value=f"**1** = {bas}\n**10** = {haut}", inline=False)
     e.add_field(name="🎲 Comment jouer",
                 value=("Clique sur **Écrire ma phrase** : je te donne **ton nombre** (le tien seulement, tous sont différents). "
                        "Écris **une phrase** qui correspond à ce nombre sur l'échelle, **sans écrire le chiffre**. "
-                       "Ensuite un **meneur** (tu ne sais pas qui : il est révélé après l'écriture, et il écrit aussi une phrase) classera toutes les phrases du plus bas au plus haut."), inline=False)
+                       "Ensuite un **meneur** (tu ne sais pas qui : il est révélé après l'écriture, et il écrit aussi une phrase) **note chaque phrase de 1 à 10** : plus sa note est proche de ton vrai nombre, plus tu gagnes de points !"), inline=False)
     return e
-
-
-class T10EcrireView(View):
-    """Message privé du joueur : rappelle la question, l'échelle et SON nombre, puis ouvre la fenêtre pour écrire."""
-    def __init__(self, partie, uid):
-        super().__init__(timeout=900)
-        self.partie, self.uid = partie, uid
-        b = Button(label="Écrire / modifier ma phrase", emoji="✍️", style=discord.ButtonStyle.primary)
-        b.callback = self.ouvrir
-        self.add_item(b)
-
-    def texte(self) -> str:
-        p = self.partie
-        theme, question, bas, haut = p.question()
-        n = p.manche["nombres"][self.uid]
-        actuelle = p.manche["phrases"].get(self.uid)
-        return (f"🔟 **{theme}**\n❓ **{question}**\n\n"
-                f"📏 **1** = {bas}\n📏 **10** = {haut}\n\n"
-                f"🎲 **Ton nombre : {n} / 10** — écris une phrase qui correspond à un **{n}** sur cette échelle, **sans écrire de chiffre**.\n"
-                + (f"\n✅ Ta phrase actuelle : « {actuelle} »" if actuelle else ""))
-
-    async def ouvrir(self, interaction: discord.Interaction):
-        p = self.partie
-        if T10_PARTIES.get(p.channel.id) is not p or p.manche is None or p.manche["phase"] != "ecriture":
-            await interaction.response.send_message("⌛ Le temps pour écrire est écoulé.", ephemeral=True)
-            return
-        await interaction.response.send_modal(T10PhraseModal(p, self.uid))
 
 
 class T10PhraseView(View):
@@ -5295,118 +5284,130 @@ class T10PhraseView(View):
         if interaction.user.id not in p.manche["nombres"]:
             await interaction.response.send_message("⛔ Tu ne joues pas dans cette partie.", ephemeral=True)
             return
-        vue = T10EcrireView(p, interaction.user.id)
-        await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
+        await interaction.response.send_modal(T10PhraseModal(p, interaction.user.id))
 
 
-# ---------- phase 2 : le meneur classe ----------
+# ---------- phase 2 : tout le monde note les phrases des autres ----------
 def top10_embed_phrases(partie):
     m = partie.manche
     theme, question, bas, haut = partie.question()
     par = partie.par_id()
     lignes = [f"**{top10_lettre(i)}.** « {m['phrases'][u]} »" for i, u in enumerate(m["melange"])]
-    e = discord.Embed(title=f"🔟 {theme} — les phrases (anonymes)", description=f"**{question}**\n\n" + "\n".join(lignes),
-                      color=discord.Color.blurple())
+    e = discord.Embed(title=f"🔟 {theme} — les phrases (anonymes)", description=f"**{question}**\n\n" + "\n".join(lignes), color=discord.Color.blurple())
     e.add_field(name="📏 L'échelle", value=f"**1** = {bas}\n**10** = {haut}", inline=False)
-    e.add_field(name="🎯 À toi de jouer", value=f"{par[partie.meneur_id()].mention}, classe ces phrases **du nombre le plus BAS au nombre le plus HAUT**.", inline=False)
+    e.add_field(name="🎤 Le meneur", value=f"{par[partie.meneur_id()].mention}, donne une note de **1 à 10** à chaque phrase **sauf la tienne**, puis valide.", inline=False)
     return e
 
 
-class T10RangView(View):
-    """Panneau privé du meneur : il place les phrases une à une (de la plus basse à la plus haute)."""
-    def __init__(self, partie):
+def top10_texte_notation(partie) -> str:
+    par = partie.par_id()
+    return f"🎤 {par[partie.meneur_id()].mention}, c'est à toi de noter les phrases ! (⏳ {partie.t_note} min)"
+
+
+class T10NoteView(View):
+    """Panneau privé d'un joueur : les phrases des autres une à une, avec les boutons 1 à 10."""
+    def __init__(self, partie, uid):
         super().__init__(timeout=900)
-        self.partie = partie
+        self.partie, self.uid = partie, uid
+        m = partie.manche
+        self.cibles = [u for u in m["melange"] if u != uid]
+        deja = m["notes"].get(uid, {})
+        self.pos = next((k for k, u in enumerate(self.cibles) if u not in deja), len(self.cibles) - 1)
         self.construire()
+
+    def actif(self) -> bool:
+        p = self.partie
+        return T10_PARTIES.get(p.channel.id) is p and p.manche is not None and p.manche["phase"] == "notation"
+
+    def mes_notes(self) -> dict:
+        return self.partie.manche["notes"].get(self.uid, {})
 
     def texte(self) -> str:
         p, m = self.partie, self.partie.manche
         theme, question, bas, haut = p.question()
+        cible = self.cibles[self.pos]
         lettre = {u: top10_lettre(i) for i, u in enumerate(m["melange"])}
-        mon = m["nombres"].get(p.meneur_id())
-        court = lambda s: s if len(s) <= 110 else s[:109] + "…"      # (le texte complet est dans le message public ; ici on reste sous la limite de Discord)
-        lignes = [f"**{k}.** {lettre[u]}. « {court(m['phrases'][u])} »" for k, u in enumerate(m["ordre"], 1)]
-        k = len(m["ordre"])
-        reste = len(m["melange"]) - k
-        entete = (f"🎯 **Classe les phrases du nombre le plus BAS (1 = {bas}) au plus HAUT (10 = {haut}).**\n"
-                  + (f"ℹ️ Ta propre phrase est dans la liste (ton nombre : **{mon}**).\n" if mon else "") + "\n")
-        corps = "\n".join(lignes) if lignes else "*Aucune phrase placée.*"
-        if reste:
-            corps += f"\n\n➡️ Choisis la phrase n°**{k + 1}** (du + bas au + haut) dans le menu."
-        else:
-            corps += "\n\n✅ Tout est placé. Relis, puis clique sur **Valider**."
-        return entete + corps
+        mes = self.mes_notes()
+        recap = " · ".join(f"{lettre[u]} : **{mes[u]}**" if u in mes else f"{lettre[u]} : –" for u in self.cibles)
+        note = mes.get(cible)
+        valide = self.uid in m["valides"]
+        return (f"⭐ **{question}**\n📏 **1** = {bas} · **10** = {haut}\n\n"
+                f"**Phrase {lettre[cible]}** ({self.pos + 1}/{len(self.cibles)}) :\n> « {m['phrases'][cible]} »\n\n"
+                f"👉 Quelle note de 1 à 10 correspond à cette phrase ?" + (f"  *(ta note : **{note}**)*" if note else "") + f"\n\n"
+                f"Tes notes : {recap}" + ("\n✅ *Tes notes sont validées (tu peux encore les modifier jusqu'à la fin du temps).*" if valide else ""))
 
     def construire(self):
         self.clear_items()
-        p, m = self.partie, self.partie.manche
-        restantes = [u for u in m["melange"] if u not in m["ordre"]]
-        if restantes:
-            options = [discord.SelectOption(label=f"{top10_lettre(m['melange'].index(u))}. {m['phrases'][u]}"[:100], value=str(u)) for u in restantes]
-            sel = discord.ui.Select(placeholder=f"Phrase n°{len(m['ordre']) + 1} (du + bas au + haut)", options=options, row=0)
-            sel.callback = self.choisir
-            self.sel = sel
-            self.add_item(sel)
-        retirer = Button(label="Retirer la dernière", emoji="↩️", style=discord.ButtonStyle.secondary, row=1, disabled=not m["ordre"])
-        retirer.callback = self.retirer
-        self.add_item(retirer)
-        valider = Button(label="Valider mon classement", emoji="✅", style=discord.ButtonStyle.success, row=1, disabled=bool(restantes))
-        valider.callback = self.valider
-        self.add_item(valider)
-
-    def actif(self) -> bool:
-        p = self.partie
-        return T10_PARTIES.get(p.channel.id) is p and p.manche is not None and p.manche["phase"] == "classement"
-
-    async def choisir(self, interaction: discord.Interaction):
-        if not self.actif():
-            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
-            return
         m = self.partie.manche
-        u = int(self.sel.values[0])
-        if u in m["melange"] and u not in m["ordre"]:
-            m["ordre"].append(u)
+        courante = self.mes_notes().get(self.cibles[self.pos])
+        for n in range(1, 11):
+            b = Button(label=str(n), style=discord.ButtonStyle.success if courante == n else discord.ButtonStyle.primary, row=(n - 1) // 5)
+            b.callback = self.noter(n)
+            self.add_item(b)
+        prec = Button(label="Précédente", emoji="◀️", style=discord.ButtonStyle.secondary, row=2, disabled=self.pos == 0)
+        prec.callback = self.precedente
+        self.add_item(prec)
+        suiv = Button(label="Suivante", emoji="▶️", style=discord.ButtonStyle.secondary, row=2, disabled=self.pos >= len(self.cibles) - 1)
+        suiv.callback = self.suivante
+        self.add_item(suiv)
+        complet = all(u in self.mes_notes() for u in self.cibles)
+        fin = Button(label="Valider mes notes", emoji="✅", style=discord.ButtonStyle.success, row=2, disabled=not complet)
+        fin.callback = self.valider
+        self.add_item(fin)
+
+    def noter(self, n):
+        async def cb(interaction: discord.Interaction):
+            if not self.actif():
+                await interaction.response.send_message("⌛ La notation est terminée.", ephemeral=True)
+                return
+            m = self.partie.manche
+            m["notes"].setdefault(self.uid, {})[self.cibles[self.pos]] = n
             self.partie.sauver()
+            if self.pos < len(self.cibles) - 1:
+                self.pos += 1
+            self.construire()
+            await interaction.response.edit_message(content=self.texte(), view=self)
+        return cb
+
+    async def precedente(self, interaction: discord.Interaction):
+        self.pos = max(0, self.pos - 1)
         self.construire()
         await interaction.response.edit_message(content=self.texte(), view=self)
 
-    async def retirer(self, interaction: discord.Interaction):
-        if not self.actif():
-            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
-            return
-        m = self.partie.manche
-        if m["ordre"]:
-            m["ordre"].pop()
-            self.partie.sauver()
+    async def suivante(self, interaction: discord.Interaction):
+        self.pos = min(len(self.cibles) - 1, self.pos + 1)
         self.construire()
         await interaction.response.edit_message(content=self.texte(), view=self)
 
     async def valider(self, interaction: discord.Interaction):
         if not self.actif():
-            await interaction.response.send_message("⌛ Ce classement n'est plus ouvert.", ephemeral=True)
+            await interaction.response.send_message("⌛ La notation est terminée.", ephemeral=True)
             return
-        m = self.partie.manche
-        if len(m["ordre"]) != len(m["melange"]):
-            await interaction.response.send_message("⛔ Il reste des phrases à placer.", ephemeral=True)
+        p, m = self.partie, self.partie.manche
+        if not all(u in self.mes_notes() for u in self.cibles):
+            await interaction.response.send_message("⛔ Il reste des phrases sans note.", ephemeral=True)
             return
-        self.partie.classe_evt.set()
-        await interaction.response.edit_message(content="✅ **Classement envoyé !** Révélation…", view=None)
+        if self.uid not in m["valides"]:
+            m["valides"].append(self.uid)
+            p.sauver()
+        p.notes_evt.set()
+        await interaction.response.edit_message(content="✅ **Notes envoyées !** Révélation…", view=None)
 
 
-class T10ClasserView(View):
+class T10NoterView(View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Classer les phrases (meneur)", emoji="🎯", style=discord.ButtonStyle.success, custom_id="t10:classer")
-    async def bouton_classer(self, interaction: discord.Interaction, button):
+    @discord.ui.button(label="Noter les phrases (meneur)", emoji="⭐", style=discord.ButtonStyle.success, custom_id="t10:noter")
+    async def bouton_noter(self, interaction: discord.Interaction, button):
         p = T10_PARTIES.get(interaction.channel.id)
-        if p is None or p.manche is None or p.manche["phase"] != "classement":
-            await interaction.response.send_message("ℹ️ Plus de classement en cours ici (le bot a redémarré ou la manche est finie).", ephemeral=True)
+        if p is None or p.manche is None or p.manche["phase"] != "notation":
+            await interaction.response.send_message("ℹ️ Plus de notation en cours ici (le bot a redémarré ou la manche est finie).", ephemeral=True)
             return
         if interaction.user.id != p.meneur_id():
-            await interaction.response.send_message("⛔ Seul le meneur de cette manche classe les phrases.", ephemeral=True)
+            await interaction.response.send_message("⛔ Seul le meneur de cette manche note les phrases.", ephemeral=True)
             return
-        vue = T10RangView(p)
+        vue = T10NoteView(p, interaction.user.id)
         await interaction.response.send_message(vue.texte(), view=vue, ephemeral=True)
 
 
@@ -5429,7 +5430,6 @@ async def top10_retirer_vue(msg):
 async def top10_manche(partie, reprise=False):
     channel, par = partie.channel, partie.par_id()
     m = partie.manche
-    meneur = par[partie.meneur_id()]
 
     # --- écriture ---
     if m["phase"] == "ecriture":
@@ -5451,7 +5451,7 @@ async def top10_manche(partie, reprise=False):
             partie.evt.set()
         partie.sauver()
         await top10_attendre(partie.evt, m["fin"])
-        m["phase"] = "classement"
+        m["phase"] = "notation"
         await top10_retirer_vue(partie.panel)
         participants = [u for u in m["nombres"] if u in m["phrases"]]
         absents = [par[u].mention for u in m["nombres"] if u not in m["phrases"]]
@@ -5462,75 +5462,79 @@ async def top10_manche(partie, reprise=False):
             m["phase"] = "annulee"
             return
         random.shuffle(participants)
-        m["melange"], m["ordre"], m["fin"], m["classe_id"] = participants, [], 0.0, None
+        m["melange"], m["notes"], m["valides"], m["fin"], m["notes_id"] = participants, {}, [], 0.0, None
+        if partie.meneur_id() not in participants:
+            await channel.send(f"😕 Le meneur {par[partie.meneur_id()].mention} n'a pas écrit de phrase : manche annulée.")
+            m["phase"] = "annulee"
+            return
         partie.sauver()
 
-    # --- classement par le meneur ---
-    if m["phase"] == "classement":
+    # --- notation par tous les joueurs ---
+    if m["phase"] == "notation":
         msg = None
-        if reprise and m.get("classe_id"):
+        if reprise and m.get("notes_id"):
             try:
-                msg = await channel.fetch_message(m["classe_id"])
+                msg = await channel.fetch_message(m["notes_id"])
             except Exception:
                 msg = None
         if msg is None:
-            msg = await channel.send(content=f"🎯 {meneur.mention}, c'est à toi ! Tu as **{partie.t_classement} min**.",
-                                     embed=top10_embed_phrases(partie), view=T10ClasserView())
-            m["classe_id"] = msg.id
-            m["fin"] = time.time() + partie.t_classement * T10_UNITE
+            msg = await channel.send(content=top10_texte_notation(partie), embed=top10_embed_phrases(partie), view=T10NoterView())
+            m["notes_id"] = msg.id
+            m["fin"] = time.time() + partie.t_note * T10_UNITE
         else:
-            await channel.send(f"♻️ {meneur.mention}, la manche reprend : clique à nouveau sur **Classer les phrases** (ton classement est conservé).")
+            await channel.send(f"♻️ {par[partie.meneur_id()].mention}, la manche reprend : clique à nouveau sur **Noter les phrases** (tes notes déjà données sont conservées).")
             m["fin"] = max(m["fin"], time.time() + T10_REPRISE_MIN)
-        partie.classe_evt = asyncio.Event()
+        partie.panel = msg
+        partie.notes_evt = asyncio.Event()
+        if m["valides"]:
+            partie.notes_evt.set()
         partie.sauver()
-        await top10_attendre(partie.classe_evt, m["fin"])
+        await top10_attendre(partie.notes_evt, m["fin"])
         await top10_retirer_vue(msg)
-        if len(m["ordre"]) != len(m["melange"]):
+        if not m["valides"]:
             m["phase"] = "annulee"
-            await channel.send(f"⌛ {meneur.mention} n'a pas validé son classement à temps : manche annulée, personne ne marque de point.")
+            await channel.send(f"⌛ {par[partie.meneur_id()].mention} n'a pas validé ses notes à temps : manche annulée, personne ne marque de point.")
             return
         m["phase"] = "revele"
 
     # --- révélation et points ---
     if m["phase"] == "revele":
-        vrai, res = top10_calculer(m["nombres"], m["ordre"])
+        vrais = {u: m["nombres"][u] for u in m["melange"]}
+        recues, pts_auteur, pts_noteur = top10_calculer_notes(vrais, m["notes"])
         theme, question, bas, haut = partie.question()
         lettre = {u: top10_lettre(i) for i, u in enumerate(m["melange"])}
+        ordre = sorted(vrais, key=lambda u: vrais[u])
+        meneur = par[partie.meneur_id()]
+        notes_m = m["notes"].get(meneur.id, {})
         lignes = []
-        for rang, u in enumerate(vrai, 1):
-            pts, pos, v, d = res[u]
-            etiquette = f"+{pts}" if pts > 0 else str(pts)
-            note = "🎯 pile au bon endroit" if d == 0 else f"placé en {pos + 1}ᵉ au lieu de {v + 1}ᵉ"
+        for u in ordre:
             if u == meneur.id:
-                lignes.append(f"**{m['nombres'][u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention} *(meneur : {note}, compte dans sa moyenne)*")
+                lignes.append(f"**{vrais[u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention} *(meneur : phrase non notée)*")
             else:
-                lignes.append(f"**{m['nombres'][u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention} : {note} → **{etiquette} pts**")
-                partie.totaux[u] = partie.totaux.get(u, 0) + pts
-        tous_pts = [res[u][0] for u in res]
-        score_meneur = top10_score_meneur(tous_pts)
-        partie.totaux[meneur.id] = partie.totaux.get(meneur.id, 0) + score_meneur
-        moyenne = sum(tous_pts) / len(tous_pts)
+                lignes.append(f"**{vrais[u]}** · {lettre[u]}. « {m['phrases'][u]} » — {par[u].mention}\n"
+                              f"> 📝 note du meneur : **{notes_m.get(u, '–')}** → **{pts_auteur[u]:+d} pts**")
+                partie.totaux[u] = partie.totaux.get(u, 0) + pts_auteur[u]
+        partie.totaux[meneur.id] = partie.totaux.get(meneur.id, 0) + pts_noteur.get(meneur.id, 0)
+        lignes.append("")
+        lignes.append(f"🎤 **Meneur : {meneur.display_name}** → 2 × la moyenne des points de ses notes = **{pts_noteur.get(meneur.id, 0):+d} pts**")
         blocs, cur = [], ""
         for l in lignes:
             if cur and len(cur) + len(l) + 1 > 3500:
                 blocs.append(cur); cur = ""
             cur += l + "\n"
         blocs.append(cur)
-        titre = f"🔟 Résultat — manche {partie.rang + 1}/{len(partie.meneurs)} · {theme}"
+        titre = f"🔟 Résultat — manche {partie.rang + 1}/{partie.nb_manches} · {theme}"
         for k, bloc in enumerate(blocs):
-            embed = discord.Embed(title=titre if k == 0 else None,
-                                  description=("**Le vrai classement (du 1 au 10) :**\n" if k == 0 else "") + bloc, color=discord.Color.green())
-            if k == len(blocs) - 1:
-                embed.add_field(name=f"🎤 Meneur : {meneur.display_name}",
-                                value=f"Moyenne des joueurs : **{moyenne:.1f}** → 2 × moyenne = **{score_meneur:+d} pts**", inline=False)
-            await channel.send(embed=embed)
+            await channel.send(embed=discord.Embed(title=titre if k == 0 else None,
+                                                   description=("**Les vrais nombres (du plus bas au plus haut) :**\n" if k == 0 else "") + bloc,
+                                                   color=discord.Color.green()))
         m["phase"] = "fini"
 
 
 async def top10_derouler(partie, reprise=False):
     channel = partie.channel
     par = partie.par_id()
-    total = len(partie.meneurs)
+    total = partie.nb_manches
     premiere = True
     while partie.rang < total:
         if partie.manche is None:
@@ -5618,12 +5622,12 @@ async def top10_reprendre(bot_instance):
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.describe(
-    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic — sinon tu choisis les joueurs un par un",
+    role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic",
     pas_meneur_1="(Optionnel) un joueur qui ne pourra pas être meneur",
     pas_meneur_2="(Optionnel) un autre joueur qui ne pourra pas être meneur",
     pas_meneur_3="(Optionnel) un autre joueur qui ne pourra pas être meneur",
     temps_phrase="Minutes laissées pour écrire sa phrase (défaut : 3)",
-    temps_classement="Minutes laissées au meneur pour classer (défaut : 4)"
+    temps_notation="Minutes laissées au meneur pour noter (défaut : 4)"
 )
 async def slash_top10(
     interaction: discord.Interaction,
@@ -5632,7 +5636,7 @@ async def slash_top10(
     pas_meneur_2: discord.Member = None,
     pas_meneur_3: discord.Member = None,
     temps_phrase: app_commands.Range[int, 1, 15] = 3,
-    temps_classement: app_commands.Range[int, 1, 15] = 4
+    temps_notation: app_commands.Range[int, 1, 15] = 4
 ):
     # Commande réservée aux orgas : aux autres on ne dévoile rien.
     if not is_staff(interaction.user):
@@ -5664,18 +5668,17 @@ async def slash_top10(
         frais = top10_non_vues()
         random.shuffle(frais)
         questions = [list(q) for q in (frais * (len(meneurs) // max(1, len(frais)) + 1))[:len(meneurs)]]
-        partie = Top10Partie(channel, joueurs, exclus, meneurs, temps_phrase, temps_classement, interaction.user.id)
+        partie = Top10Partie(channel, joueurs, exclus, meneurs, temps_phrase, temps_notation, interaction.user.id)
         partie.questions = questions
         T10_PARTIES[channel.id] = partie
-        par = partie.par_id()
         await channel.send(
             f"🔟⚽ **TOP 10 FOOT**\n{' '.join(j.mention for j in joueurs)}\n\n"
             f"À chaque manche : un **thème**, une **question** drôle et une **échelle de 1 à 10**. Chacun reçoit **un nombre différent** et écrit **une phrase** qui y correspond "
-            f"(sans écrire le chiffre). Le **meneur** de la manche classe ensuite les phrases (anonymes) du nombre le plus bas au plus haut.\n"
-            f"• Les autres : 🎯 **+10 pts** si tu es exactement à ta place · **+5** à une place d'écart · **−5** à deux · **−10** à trois ou plus.\n"
-            f"• Le meneur : **2 × la moyenne** des points de tous les joueurs (sa propre phrase comprise).\n"
-            f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total."
-            + f"\n⏳ {temps_phrase} min pour écrire · {temps_classement} min pour classer.")
+            f"(sans écrire le chiffre). Le **meneur** de la manche **note ensuite chaque phrase des autres de 1 à 10** (anonymes).\n"
+            f"• Les autres : selon l'écart entre la note du meneur et ton vrai nombre : 🎯 **+10 pts** si c'est exact · **+5** à 1 d'écart · **0** à 2 · **−5** à 3 · **−10** à 4 ou plus.\n"
+            f"• Le meneur : **2 × la moyenne** des points que ses notes ont rapportés aux joueurs.\n"
+            f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total.\n"
+            f"⏳ {temps_phrase} min pour écrire · {temps_notation} min pour noter.")
         partie.sauver()
         await top10_derouler(partie)
     finally:
