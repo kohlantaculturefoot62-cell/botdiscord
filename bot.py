@@ -27,7 +27,7 @@ SPECTATEUR_ROLE_ID = 1535332731221967059  # Rôle @spectateurs
 
 # Rôle @orga : mets son ID ici, ou dans la variable d'environnement ORGA_ROLE_ID.
 # Si l'ID vaut 0, le bot cherche un rôle dont le nom contient "orga" (orga, organisateur, organisation...).
-ORGA_ROLE_ID = int(os.getenv("ORGA_ROLE_ID", 0))
+ORGA_ROLE_ID = int(os.getenv("ORGA_ROLE_ID", 1535332585671233676))
 
 TEAMS_CONFIG = {
     "Sangaré": {
@@ -7305,13 +7305,19 @@ ORIENT_ARBRES = {
                        "Bâti sur l'ancien hippodrome d'Ibadan (Wikipédia)",
                        "Shooting Stars : champion du Nigeria en 1993, vainqueur de la première Coupe CAF (Wikipédia)"]},
         "joueur": {
-            "nom": "Soga Sombo (orthographe Wikipédia : Soga Sambo)",
+            "nom": "Soga Sambo (Transfermarkt)",
             "alias": ["soga sombo", "soga sambo", "sombo", "sambo"],
             "naissance": "1985-10-05",
-            "ref": ["Poste (ref Transfermarkt/orga) : ailier gauche", "Âge de référence du jeu : 41 ans (né le 5 octobre 1985)"],
+            "ref": ["Poste (Transfermarkt) : attaquant – ailier gauche (poste principal : ailier gauche) ; pied droit ; taille 1,81 m ; nationalité Nigeria (uniquement)",
+                    "Âge de référence du jeu : 41 ans (né le 5 octobre 1985)",
+                    "Nom Transfermarkt : Soga Sambo (et non Sombo) ; valeur marchande maximale 200 000 € (12 oct. 2008) ; sans agent",
+                    "Ancien international nigérian (Transfermarkt) : 4 sélections, 0 but",
+                    "Situation actuelle (Transfermarkt) : club actuel « Inconnu » (dernier club : Sunshine Stars, depuis le 1er déc. 2011), pas indiqué comme retraité",
+                    "Transferts Transfermarkt : Shooting Stars S. → Shooting Stars (1er juil. 2005) → ASEC Mimosas (Côte d'Ivoire, 1er juil. 2006) → Mamelodi Sundowns (Afrique du Sud, 1er janv. 2007, libre) → Kwara United (1er juil. 2007) → FC Inter Turku (Finlande, 1er sept. 2008) → Kwara United (1er janv. 2009, libre) → Niger Tornadoes (1er juil. 2010) → Sunshine Stars (1er déc. 2011) ; il est donc resté UNE saison à Shooting Stars (2005-06)",
+                    "Statistiques Transfermarkt : 30 matchs et 2 buts au total : NPFL (Nigeria) 21 matchs et 2 buts, Ligue des champions CAF 6 matchs, Veikkausliiga (Finlande) 3 matchs, Coupe de la Confédération CAF 0, Castle PSL (Afrique du Sud) 0 : il n'a joué AUCUN match de championnat sud-africain (Sundowns)"],
             "autres": ["Né à Kaduna (Nigeria), nationalité nigériane (Wikipédia)",
                        "Wikipédia le range comme milieu/attaquant ; la référence du jeu est ailier gauche",
-                       "Parcours (Wikipédia, à confirmer sur Transfermarkt) : ASEC Mimosas 2002-03, Shooting Stars 2003-05, "
+                       "Parcours (Wikipédia, dates parfois différentes de Transfermarkt qui prime) : ASEC Mimosas 2002-03, Shooting Stars 2003-05, "
                        "Mamelodi Sundowns 2005-07, Kwara United 2007-08 puis 2009-10, FC Inter Turku (Finlande) 2008-09, "
                        "Niger Tornadoes 2010-11, Sunshine Stars 2011-14, Sharks 2014-16",
                        "International Nigeria U17 (2001) et U20 (2005) (Wikipédia)",
@@ -7352,8 +7358,12 @@ ORIENT_ARBRES = {
             "nom": "Erison Baiano (Brésil), dit Baiano",
             "alias": ["erison baiano", "baiano", "erison", "erison da silva santos", "erison da silva santos carnietto"],
             "naissance": "1981-01-19",
-            "ref": ["Poste (ref Transfermarkt/orga) : milieu défensif", "Nationalité : Brésil",
-                    "Âge de référence du jeu : 45 ans (né le 19 janvier 1981 ; il aura 46 ans le 19 janvier 2027)"],
+            "ref": ["Poste (Transfermarkt) : milieu défensif (catégorie Midfield – Defensive Midfield), aucun autre poste indiqué ; pied droit", "Nationalité : Brésil (uniquement)",
+                    "Âge de référence du jeu : 45 ans (né le 19 janvier 1981 à Feira de Santana ; il aura 46 ans le 19 janvier 2027)",
+                    "Nom Transfermarkt : Erison da Silva Santos Carnieta ; taille 1,78 m ; valeur marchande maximale 500 000 € (24 août 2010)",
+                    "RETRAITÉ (Transfermarkt) : retraite depuis le 1er janvier 2013, dernier club Terengganu",
+                    "Transferts Transfermarkt : U Cluj → Bihor Oradea (prêt, 1er juil. 2008 – 30 juin 2009) → retour à U Cluj → Pandurii Târgu Jiu (1er juil. 2010) → Politehnica Iași (1er sept. 2010) → Slavia Sofia (1er janv. 2011, libre) → sans club (1er août 2011) → Terengganu (1er janv. 2012) → retraite (1er janv. 2013) ; pays des clubs : Roumanie (U Cluj, Bihor, Pandurii, Iași), Bulgarie (Slavia Sofia), Malaisie (Terengganu)",
+                    "Statistiques Transfermarkt : 48 matchs et 0 but au total : Liga II Seria II 20 matchs, Liga 1 (Roumanie) 11, A Group (Bulgarie) 10, AFC Cup 6 (avec Terengganu), Coupe de Bulgarie 1 ; aucun but, aucun pion marqué, aucune passe décisive indiquée"],
             "autres": ["Né à Feira de Santana (Brésil) ; 1,78 m (Wikipédia)",
                        "Parcours partiel (Wikipédia, incomplet) : São Bento 2000, Portuguesa Londrinense 2000 et 2005-06, "
                        "Guerreros Acapulco (Mexique) 2001-03, Cruz Azul 2004, U Cluj (Roumanie) vers 2007, Bihor Oradea (prêt) 2009, "
@@ -7395,8 +7405,14 @@ ORIENT_ARBRES = {
         "joueur": {
             "nom": "Miguel Hoyos (Miguel Ángel Hoyos Guzmán)",
             "alias": ["miguel hoyos", "hoyos", "miguel angel hoyos", "miguel angel hoyos guzman", "hoyos guzman"],
-            "naissance": "1981-03-11",
-            "ref": ["Poste (ref Transfermarkt/orga) : défenseur central", "Âge de référence du jeu : 45 ans (né le 11 mars 1981)"],
+            "naissance": "1981-03-03",
+            "ref": ["Poste (Transfermarkt) : défenseur central (poste principal Centre-Back) ; autre poste : arrière droit ; pied droit",
+                    "Âge de référence du jeu : 45 ans (né le 3 mars 1981 selon Transfermarkt ; Wikipédia dit 11 mars)",
+                    "Taille (Transfermarkt) : 1,77 m ; nationalité : Bolivie (uniquement) ; né à Santa Cruz de la Sierra",
+                    "Ancien international bolivien (Transfermarkt) : 30 sélections, 1 but",
+                    "RETRAITÉ (Transfermarkt) : dernier club Gran Mamoré, retraite depuis le 1er janvier 2022",
+                    "Parcours Transfermarkt : Oriente Petrolero → The Strongest (prêt, 1er janv. 2007 – 31 déc. 2007) → Oriente Petrolero → Bolívar (prêt, 1er janv. 2009) → Hapoel Tel-Aviv (22 janv. 2010, signé puis parti sans club le 26 janv. 2010 : AUCUN match joué, Ligat ha'Al = 0) → sans club → Oriente Petrolero (1er mars 2010) → Sport Boys (juillet 2014) → Club San José (nov. 2015) → Universitario (juillet 2016) → sans club (oct. 2016) → Nacional Potosí (janv. 2017) → CS San Lorenzo (janv. 2018) → Universitario (juillet 2019) → Rosario Central (juillet 2020) → Gran Mamoré (sept. 2021) → retraite (1er janv. 2022) ; tous ces clubs sont boliviens sauf Hapoel Tel-Aviv (Israël, jamais joué)",
+                    "Statistiques Transfermarkt : 46 matchs et 1 but au total : Copa Libertadores 22 matchs, Copa Sudamericana 14, Copa Simón Bolívar (phase départementale 6 matchs et 1 but, phase nationale 2), División Profesional Apertura 2, Ligat ha'Al 0 ; il a donc joué la Libertadores et la Sudamericana avec ses clubs"],
             "autres": ["Né à Santa Cruz de la Sierra (Bolivie), international bolivien (Wikipédia)",
                        "Parcours (Wikipédia) : Oriente Petrolero 2001-2008 (211 matchs, 18 buts), The Strongest (prêt) 2007, "
                        "Bolívar 2009 (29 matchs, 2 buts), Hapoel Tel-Aviv 2010 (0 match), Oriente Petrolero 2010-2014, "
@@ -7459,6 +7475,75 @@ ORIENT_ARBRES["amerique"]["stade"]["clubs"] += [
     "CLASSEMENT Primera División de Bolivia 2026 (championnat calendaire du 3 avril au 13 décembre 2026, TERMINÉ ; 16 clubs, pas de saison « 2026-2027 » en Bolivie) : "
     "champion Always Ready (70 pts) ; 2e Bolívar : 68 pts (30 matchs, 21V 5N 4D, 69 buts pour, 30 contre, +39) ; 3e The Strongest : 55 pts (30 matchs, 16V 7N 7D, 59 buts pour, 38 contre, +21) ; 4e Real Potosí (49 pts). "
     "Bolívar (2e) et The Strongest (3e) qualifiés pour la Copa Libertadores 2027 (Bolívar en phase de groupes, The Strongest en phase 2) — sources : Wikipédia (es), El Diario (Bolivie, 16 déc. 2026)"]
+
+# Faits « pays / villes / dates » et points d'attention tirés des vraies questions posées par les candidats
+ORIENT_ARBRES["afrique"]["stade"]["autres"] += [
+    "PAYS : Nigeria, capitale Abuja ; pays côtier (golfe de Guinée, océan Atlantique) donc bordé par la mer ; drapeau vert-blanc-vert = 2 couleurs (vert et blanc)",
+    "VILLE : Ibadan (État d'Oyo), 3e ville du Nigeria au recensement officiel de 2006 (2 559 853 hab.) derrière Lagos (1re) et Kano (2e) ; "
+    "d'autres sources (Worldometers) classent Ibadan 5e selon la définition de l'agglomération : pour une question sur un rang exact autre que « une des 3 plus grandes villes » (=oui), réponds incertain",
+    "CAPACITÉ : 10 000 (Transfermarkt/Wikipédia) ; d'autres sources donnent 8 000 ou 15 000 mais Transfermarkt prime : « plus de 10 000 » = non, « moins de 10 000 » = non (c'est exactement 10 000), « 10 000 ou plus » = oui, "
+    "« plus de 20 000 / 25 000 / 30 000 / 40 000 » = non, « entre 18 000 et 24 999 » = non",
+    "INAUGURATION : ouvert le 28 mai 1988 (construction décidée en 1976) ; « inauguré en 2000 ou plus » = non ; « inauguré après 1970 » = oui ; la remise en service après rénovation date de septembre 2021 (ne compte que si la question parle de rénovation/réouverture)",
+    "Le stade est situé dans la ville d'Ibadan, pas à Lagos ; il appartient à l'État d'Oyo"]
+ORIENT_ARBRES["afrique"]["joueur"]["autres"] += [
+    "POINTS D'ATTENTION : sélections — Transfermarkt : ancien international nigérian, 4 sélections et 0 but : « international avec son pays » = oui, « a marqué en sélection » = non, « plus de 2 buts en sélection » = non ; "
+    "Wikipédia ajoute Nigeria U17 (2001, finaliste du Mondial U17) et U20 (2005, finaliste du Mondial U20) : « Coupe du monde U17 ou U20 » = oui ; « médaillé (argent) d'une compétition internationale de jeunes » = oui ; "
+    "« a gagné la CAN » = non (Nigeria vainqueur en 1994 et 2013, pas lui) ; « a participé à la CAN » ou « aux Jeux olympiques » : non listé nulle part → incertain",
+    "ACTIVITÉ : Transfermarkt indique « club actuel : Inconnu » (pas retraité, dernier club Sunshine Stars) et Wikipédia le dit probablement sans club depuis 2016 : « est-il encore en activité ? » = incertain",
+    "Pays où il a joué : Nigeria, Côte d'Ivoire (ASEC Mimosas), Finlande (FC Inter, 3 matchs) ; jamais Portugal, Espagne, Belgique, France ni aucune équipe réserve portugaise ; il est passé par Mamelodi Sundowns (Afrique du Sud) sans y jouer un seul match de championnat (0 sur Transfermarkt) : « a joué un match en Afrique du Sud » = non, « a été sous contrat/passé par Sundowns » = oui, « a joué en Afrique du Sud » = incertain. A joué en Europe uniquement en Finlande (« club européen » = oui)",
+    "Poste (Transfermarkt) : attaquant, ailier gauche : « défenseur » = non, « gardien » = non, « milieu » = non, « attaquant » = oui ; Wikipédia le dit milieu/attaquant mais Transfermarkt prime",
+    "Identité : prénom Soga, nom Sambo (graphie Transfermarkt ; « Sombo » est une faute) : initiale S (consonne), pas A ni O ; nationalité nigériane (et non nigérienne : le Niger est un autre pays)",
+    "Shooting Stars : une seule saison (juillet 2005 – juillet 2006) selon Transfermarkt (Wikipédia dit 2003-2005 mais Transfermarkt prime) : « plus de 2 saisons à Shooting Stars » = non ; a joué en pro avec le club résident du stade (Shooting Stars) = oui",
+    "Trophées CAF de Shooting Stars (sources secondaires) : Coupe des vainqueurs de coupe d'Afrique 1976 et Coupe CAF 1992 ; une question sur « coupes de la CAF » (nombre) est ambiguë → incertain ; il n'a pas gagné le titre CAF 1992 (il avait 6 ans, arrivé au club en 2005)",
+    "Âge : 41 ans (né le 5 octobre 1985) : « né avant 1985 » = non ; « entre 45 et 50 ans » = non"]
+ORIENT_ARBRES["asie"]["stade"]["autres"] += [
+    "PAYS : Malaisie, capitale Kuala Lumpur ; pays côtier (mer de Chine méridionale, détroit de Malacca) donc bordé par la mer ; le drapeau (Jalur Gemilang) compte 4 couleurs : rouge, blanc, bleu, jaune ; Kuala Terengganu est la capitale de l'État de Terengganu"]
+ORIENT_ARBRES["amerique"]["stade"]["autres"] += [
+    "PAYS : Bolivie, sans accès à la mer (enclavée, donc PAS bordée par la mer) ; capitale constitutionnelle Sucre, siège du gouvernement La Paz ; drapeau rouge-jaune-vert = 3 couleurs ; "
+    "ville la plus peuplée : Santa Cruz de la Sierra ; pour les autres rangs de villes, réponds incertain"]
+
+# Complétés d'après les vraies questions posées sur l'arbre Asie
+ORIENT_ARBRES["asie"]["stade"]["autres"] += [
+    "PAYS : la Malaisie n'est pas un pays-île (péninsule malaise + nord de Bornéo, avec des îles) : « pays qui est une île » = non ; elle est voisine de la Thaïlande, de Singapour, de l'Indonésie et de Brunei ; "
+    "« situé au Vietnam, en Malaisie, à Singapour ou en Indonésie » = oui ; « situé au Vietnam, à Singapour ou en Indonésie » (sans la Malaisie) = non ; « Chine, Bangladesh, Inde, Birmanie ou Thaïlande » = non ; capitale : Kuala Lumpur (capitale administrative : Putrajaya) ; "
+    "Kuala Terengganu/Kuala Nerus n'est pas la capitale du pays, ni la capitale administrative",
+    "COMPÉTITIONS organisées par la Malaisie : Coupe du monde U20 masculine (FIFA World Youth Championship) en 1997 (donc une compétition internationale de football de jeunes au XXe siècle : oui), Jeux du Commonwealth 1998, Coupe d'Asie 2007 (co-organisée), Jeux d'Asie du Sud-Est (SEA Games) plusieurs fois ; "
+    "n'a jamais organisé de Coupe du monde U17 masculine ni de Coupe du monde féminine de jeunes (U17/U20)",
+    "STADE : inauguré le 10 mai 2008 (pour les Jeux SUKMA) : « inauguré avant 1990 / construit avant 2000 / inauguré après 2010 » = non ; « inauguré en 2000 ou plus » = oui ; capacité de référence 37 570 : « plus de 40 000 » = non, « moins de 40 000 » = oui, « moins de 39 000 » = oui, « plus de 25 000 » = oui, « au moins 30 000 » = oui ; "
+    "piste d'athlétisme autour du terrain : oui (stade polyvalent Jeux SUKMA) — à confirmer par recherche si doute",
+    "CLUB : Terengganu FC est en première division (Malaysia Super League) : oui ; il n'est PAS actuellement 2e de son championnat 2026-27 (le 2e a plus de 25 points, Terengganu en a 14) : « deuxième » = non",
+    "Les questions qui portent sur ce qu'AFFICHE le site Transfermarkt (« la date d'inauguration est-elle indiquée sur Transfermarkt ? ») ne peuvent pas être vérifiées : réponds incertain"]
+ORIENT_ARBRES["asie"]["joueur"]["autres"] += [
+    "POINTS D'ATTENTION : nationalité brésilienne (Transfermarkt) : pas asiatique, pas anglais, pas canadien, pas haïtien, pas européen (aucune double nationalité européenne confirmée → « est-il européen ? » = incertain), "
+    "oui « sud-américain » ; né à Feira de Santana (Brésil) : pas né en Afrique, pas né en Europe, pas né en Asie ; pas la même nationalité que le pays du stade (Malaisie)",
+    "Poste (Transfermarkt/orga) : milieu défensif : « poste de défenseur selon Transfermarkt » = non, « défenseur central, latéral ou gardien selon Transfermarkt » = non, « poste principal milieu de terrain » = oui",
+    "Carrière : a joué en Europe (Roumanie, Bulgarie) = oui ; a joué à Terengganu (2012) = oui ; il est RETRAITÉ depuis le 1er janvier 2013 (Transfermarkt) : « encore en activité » = non ; né avant 1985 = oui (1981) ; "
+    "0 but en 48 matchs (Transfermarkt) : « plus de 70 buts » ou « a-t-il marqué » = non ; taille 1,78 m : « plus de 1,80 m » = non, « 1,78 m » = oui ; Transfermarkt ne liste ses transferts qu'à partir de 2008 : pour avant 2008 (Brésil, Mexique, Arménie) utilise Wikipédia",
+    "Ne pas confondre avec les autres joueurs surnommés Baiano (nés en 1987, 1992…) : seul compte Erison Baiano, né en 1981"]
+
+# Complétés d'après les vraies questions posées sur l'arbre Amérique du Sud
+ORIENT_ARBRES["amerique"]["joueur"]["autres"] += [
+    "POINTS D'ATTENTION : nationalité bolivienne (sud-américaine) ; né à Santa Cruz de la Sierra ; poste défenseur central (Transfermarkt), « défenseur » = oui, « gardien » = non, « milieu » = non, il est retraité donc « encore en activité » = non ; âge 45 ans : « plus de 43 ans » = oui, « moins de 40 ans » = non, « entre 35 et 39 ans » = non",
+    "SÉLECTION (Transfermarkt : 30 sélections et 1 but ; Wikipédia : 28 sélections, 2002 à 2011 ; Transfermarkt prime) : international bolivien A : « international avec son pays » = oui ; « a joué en A » = oui ; « au moins 1 but en sélection » = oui ; « plus de 2 buts en sélection » = non ; "
+    "« en sélection après 2015 » = non (dernière sélection en 2011) ; capitaine, Copa América (2004, 2007…) : non listé dans la fiche → à chercher (Wikipédia suffit), incertain si introuvable",
+    "CLUBS : Oriente Petrolero (2001-08 et 2010-14), The Strongest (prêt 2007), Bolívar (2009), Hapoel Tel-Aviv (2010, 0 match, Israël), Sport Boys Warnes, San José, Universitario de Sucre, Nacional Potosí : « a joué dans un club bolivien autre que Bolívar et The Strongest » = oui ; "
+    "Hapoel Tel-Aviv (2010) : il n'y a JAMAIS joué (0 match, confirmé par Transfermarkt et l'orga) donc il n'a jamais joué hors de Bolivie : « a joué dans un club européen » = non, « a joué en club hors d'Amérique du Sud » = non, « a joué dans un club d'un autre pays » = non",
+    "TAILLE : 1,77 m (Transfermarkt ; Wikipédia disait 1,75 m mais Transfermarkt prime) : « plus de 1,80 m » = non ; 1,71 / 1,72 / 1,74 / 1,75 = non ; 1,77 = oui ; « plus de 1,70 m » = oui ; « plus de 1,75 m » = oui",
+    "INITIALES : Miguel Ángel Hoyos Guzmán → M. H. (initiales différentes : prénom M, nom H) ; « initiales identiques » sans préciser à quoi = incertain",
+    "Palmarès en championnat bolivien : non listé dans la fiche → à chercher (Wikipédia suffit), incertain si introuvable"]
+ORIENT_ARBRES["amerique"]["stade"]["autres"] += [
+    "MAILLOT JAUNE : The Strongest (club résident du stade Hernando Siles) joue en jaune et noir à domicile ; Bolívar en bleu ciel et blanc : « a porté un maillot jaune dans ce stade » = oui pour le joueur (prêt à The Strongest en 2007) si le jaune du club est bien celui de The Strongest"]
+
+# Clubs qui jouent dans le stade et passage du joueur dans chacun (affiché seulement à l'étape 3)
+ORIENT_ARBRES["afrique"]["joueur"]["clubs_stade"] = [
+    "Club résident du stade Lekan Salami : Shooting Stars Sports Club (3SC) (seul club pro résident selon la fiche du jeu/Transfermarkt ; Wikipédia cite aussi des équipes locales comme Karamone FC) → le joueur a joué à Shooting Stars : OUI (1 saison, 2005-06 selon Transfermarkt)",
+    "Autres clubs du joueur (aucun ne joue dans ce stade) : ASEC Mimosas, Mamelodi Sundowns (0 match de championnat), Kwara United, FC Inter Turku, Niger Tornadoes, Sunshine Stars (+ Sharks selon Wikipédia)"]
+ORIENT_ARBRES["asie"]["joueur"]["clubs_stade"] = [
+    "Club résident du stade Sultan Mizan Zainal Abidin : Terengganu FC (seul club pro résident) → le joueur a joué à Terengganu (2012, Terengganu FA/FC) : OUI",
+    "Autres clubs du joueur (aucun ne joue dans ce stade) : U Cluj, Bihor Oradea, Pandurii Târgu Jiu, Politehnica Iași, Slavia Sofia (+ avant 2008 selon Wikipédia : São Bento, Portuguesa Londrinense, Guerreros Acapulco, Cruz Azul, Ararat Erevan)"]
+ORIENT_ARBRES["amerique"]["joueur"]["clubs_stade"] = [
+    "Clubs résidents du stade Hernando Siles : The Strongest ET Club Bolívar (les deux jouent dans ce stade) → le joueur a joué à The Strongest (prêt 2007) : OUI ; il a joué à Bolívar (prêt 2009) : OUI ; donc « a joué dans un club de ce stade » = oui, « dans les deux clubs du stade » = oui",
+    "Autres clubs du joueur (ne jouent pas dans ce stade) : Oriente Petrolero, Sport Boys, Club San José, Universitario, Nacional Potosí, CS San Lorenzo, Rosario Central, Gran Mamoré (+ Hapoel Tel-Aviv sans match)"]
 
 ORIENT_CHOIX = [("🌍 Arbre Afrique", "afrique"), ("🌏 Arbre Asie", "asie"), ("🌎 Arbre Amérique du Sud", "amerique")]
 ORI_ETAPES = {1: "Monument", 2: "Stade", 3: "Joueur", 4: "Terminé"}
@@ -7727,6 +7812,9 @@ def ori_fiche_texte(arbre_cle, etape):
         lignes += ["", f"FICHE DU JOUEUR À TROUVER — {jo['nom']}", "RÉFÉRENCE DU JEU (prioritaire) :"]
         lignes += [f"- {x}" for x in jo["ref"]]
         lignes.append(f"- Né le {jo['naissance']} ; âge exact aujourd'hui ({datetime.date.today().isoformat()}) : {age} ans (calculé par le bot : fais confiance à ce chiffre)")
+        if jo.get("clubs_stade"):
+            lignes.append("CLUBS QUI JOUENT DANS LE STADE ET PASSAGE DU JOUEUR (important pour « j'ai joué dans une équipe de ce stade ») :")
+            lignes += [f"- {x}" for x in jo["clubs_stade"]]
         lignes.append("Autres informations (sources secondaires) :")
         lignes += [f"- {x}" for x in jo["autres"]]
     v = ORI_VERIFS.get(arbre_cle)
@@ -7748,6 +7836,9 @@ RÈGLES GÉNÉRALES
 - Question à plusieurs morceaux : « oui » seulement si TOUS les morceaux sont vrais.
 - Question qui nomme directement la réponse finale de l'étape (« Le stade s'appelle-t-il … ? », « Le joueur est-il … ? », « Le monument est-il … ? ») : refus, type_refus "hors_sujet" (il faut utiliser une proposition).
 - Ne révèle jamais autre chose que oui/non : les « raisons » ne sont JAMAIS montrées au joueur.
+- LIEN AVEC LES PROPOSITIONS : « ma dernière proposition » / « ma réponse » / « j'ai donné » = la dernière proposition listée dans PROPOSITIONS RÉCENTES ; « bonne réponse mal orthographiée » : oui seulement si cette proposition désigne bien la bonne réponse de la fiche avec des fautes d'orthographe (sinon non) ; compare avec la bonne réponse de la fiche (même pays, même initiale…). Si elle manque : incertain.
+- AMBIGUÏTÉ : si une question peut raisonnablement avoir deux réponses opposées selon son interprétation (ex. « international » = jeunes ou A ; « coupes de la CAF » = quelle compétition ; « inauguré » = ouverture ou rénovation), réponds « incertain » sauf si la fiche tranche explicitement.
+- WIKIPÉDIA : Transfermarkt ne contient que peu d'informations. Pour tout point que Transfermarkt ne donne pas, Wikipédia (puis les autres sources) suffit : réponds avec elles sans exiger Transfermarkt. Transfermarkt ne l'emporte que quand les deux sources se contredisent.
 - Vérifie ton raisonnement une seconde fois avant de conclure (relis la fiche, refais les calculs d'âge, de distance, de seuil).
 __ETAPE__"""
 
@@ -7778,12 +7869,29 @@ ORI_ROLE_NOTES = """
 MODE NOTES UNIQUEMENT : tu n'as PAS accès au web. Réponds uniquement avec la FICHE ci-dessous (référence du jeu, notes, réponses déjà vérifiées). Si la fiche ne permet pas de répondre avec une certitude de 100 %, renvoie statut "hors_notes" (n'invente rien, ne complète pas avec tes souvenirs)."""
 
 
+ORI_RELATIF = re.compile(r"derni[eè]re? proposition|ma proposition|mes propositions|mon dernier|ma derni[eè]re|propos[ée]e? pr[ée]c[ée]demment|pr[ée]c[ée]dente? proposition|j.ai donn[ée]|j.ai propos[ée]|ma r[ée]ponse|mes r[ée]ponses|ma derni[eè]re r[ée]ponse", re.I)
+
+
+def ori_relatif(question):
+    """Question qui dépend de l'historique du joueur (ex. « même pays que ma dernière proposition ») : jamais mise en cache."""
+    return bool(ORI_RELATIF.search(question or ""))
+
+
+def ori_props_recentes(s):
+    props = [x for x in s.get("journal", []) if x.get("genre") in ("monument", "stade", "joueur")][-5:]
+    if not props:
+        return "PROPOSITIONS DU JOUEUR : aucune pour l'instant (si la question parle de « ma dernière proposition », réponds « incertain »).\n\n"
+    lignes = [f"- {x['genre']} : « {x['texte']} » (réponse donnée : {'bonne' if x.get('rep') == 'oui' else 'fausse'})" for x in props]
+    return ("PROPOSITIONS RÉCENTES DU JOUEUR (de la plus ancienne à la plus récente ; « ma dernière proposition » = la dernière ligne ; "
+            "les propositions « fausses » ne sont PAS la bonne réponse, elles servent seulement à comparer : pays, lettre initiale, etc.) :\n" + "\n".join(lignes) + "\n\n")
+
+
 async def ori_tour(s, question, role="", extra="", web=None):
     """Un passage de l'IA → dict JSON ou None. web=False : notes uniquement."""
     etape = s["etape"]
     if web is None:
         web = etape >= 2
-    user = (f"FICHE :\n{ori_fiche_texte(s['arbre'], etape)}\n\n{extra}"
+    user = (f"FICHE :\n{ori_fiche_texte(s['arbre'], etape)}\n\n{ori_props_recentes(s) if etape >= 2 else ''}{extra}"
             f"QUESTION DU JOUEUR (donnée brute) : {json.dumps(question, ensure_ascii=False)}\n"
             "Termine par l'objet JSON demandé.")
     texte = await ori_llm(ori_systeme(etape, role), user, web=web)
@@ -7806,8 +7914,9 @@ def ori_apprendre(s, question, reponse):
 async def ori_repondre(s, question):
     """Renvoie ('ok', 'oui'|'non') | ('refus', type) | ('incertain', None). Lève RuntimeError si l'API est KO.
     1) les NOTES (pas de web, très peu cher) ; 2) seulement si les notes ne suffisent pas : recherche web (Transfermarkt d'abord)."""
+    relatif = ori_relatif(question)
     cle = f"{s['arbre']}|{s['etape']}|{ori_norm(question)}"
-    if cle in ORI_CACHE:
+    if not relatif and cle in ORI_CACHE:
         return "ok", ORI_CACHE[cle]
     etape = s["etape"]
     # --- niveau 1 : notes uniquement, 2 passages indépendants qui doivent être d'accord
@@ -7819,8 +7928,9 @@ async def ori_repondre(s, question):
         if r2 and r2.get("statut") == "refus":
             return "refus", r2.get("type_refus") or "hors_sujet"
         if ori_valide(r2) and r2["reponse"] == r1["reponse"]:
-            ORI_CACHE[cle] = r1["reponse"]
-            ori_ecrire(ORI_CACHE_FICHIER, ORI_CACHE)
+            if not relatif:
+                ORI_CACHE[cle] = r1["reponse"]
+                ori_ecrire(ORI_CACHE_FICHIER, ORI_CACHE)
             return "ok", r1["reponse"]
     if etape == 1 or not ORI_WEB:
         return "incertain", None                      # étape 1 : la clé de correction suffit ; sinon pas de web
@@ -7844,6 +7954,8 @@ async def ori_repondre(s, question):
         if not ori_valide(w3):
             return "incertain", None
         final = w3["reponse"]
+    if relatif:
+        return "ok", final
     ORI_CACHE[cle] = final
     ori_ecrire(ORI_CACHE_FICHIER, ORI_CACHE)
     ori_apprendre(s, question, final)                 # la prochaine question proche sera traitée avec les notes, sans web
@@ -8045,8 +8157,12 @@ class OriQuestionModal(discord.ui.Modal, title="Poser une question"):
         if statut == "refus":
             await interaction.followup.send(f"🚫 {ORI_REFUS.get(val, ORI_REFUS['hors_sujet'])}\n**Ta question n'est pas décomptée.**", ephemeral=False)
         else:
-            await interaction.followup.send("🤔 Je ne peux pas répondre à cette question avec une **certitude totale** (formulation trop floue ou information introuvable). "
-                                            "Reformule-la autrement : **elle n'est pas décomptée**.", ephemeral=False)
+            role = get_orga_role(interaction.guild) if interaction.guild else None
+            ping = f"{role.mention} " if role else ""
+            await interaction.followup.send(
+                f"🤔 {ping}Je ne peux pas répondre avec une **certitude totale** à la question de {interaction.user.mention} : « {q} »\n"
+                "**Un orga peut-il y répondre ?** Sinon, reformule-la autrement : **elle n'est pas décomptée**.",
+                ephemeral=False, allowed_mentions=discord.AllowedMentions(roles=True, users=True))
         await ori_remonter_panneau(s)
 
 
