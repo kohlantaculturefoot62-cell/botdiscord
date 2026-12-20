@@ -635,6 +635,12 @@ JEUX_REGLES = {
     "qui_suis_je": ("❓ Qui suis-je ? (foot)",
         "Je donne des **indices sur un joueur**, de plus en plus faciles, à intervalles réguliers. Écris son **nom** dans le salon !\n"
         "• Trouvé au 1er indice = **5 pts**, au 2e = **4 pts**… jusqu'à **1 pt** au dernier indice."),
+    "top5": ("5️⃣ Top 5 à l'aveugle (foot)",
+        "Je donne une **stat** (ex. « les joueurs avec le plus de matchs à Liverpool »). Tu reçois **5 joueurs, un après l'autre**, dans un ordre mélangé : ils ne sont **pas forcément le top 5** de la stat (ils peuvent être pris n'importe où dans le classement). Tu dois les classer de **n°1 (le plus haut sur la stat) à n°5 (le plus bas)**.\n"
+        "• Clique sur **Jouer cette manche** : ta feuille s'ouvre **en privé**. **Ton choix est définitif**, impossible de revenir en arrière. Le dernier nom prend la dernière place libre.\n"
+        "• Tout le monde joue en même temps et reçoit les noms dans le même ordre. Le lanceur (un orga) peut révéler avant la fin du temps.\n"
+        "• **Tout bon : 10 pts** · 2 erreurs : 7 pts · 3 erreurs : 5 pts · 4 erreurs : 3 pts · 5 erreurs : 0 pt. Classement pas fini à temps = 0 pt.\n"
+        "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut. Lancé par un orga."),
     "squaretwist": ("🔲 Squaretwist (coopératif)",
         "**Jeu coopératif** : toute l'équipe cherche à retrouver, grâce aux indices, la **place** et l'**orientation** des cartes du carré de chaque joueur. **Un seul score d'équipe.**\n\n"
         "**Les indices** — Chaque joueur a un carré de **4 cartes** (2×2) avec un **mot sur chaque côté** de chaque carte, plus une **5ᵉ carte en trop**. "
@@ -691,7 +697,8 @@ async def slash_jeux(interaction: discord.Interaction):
             "🔢 `/chiffres` — Le compte est bon : devine le record d'un joueur\n"
             "🔠 `/lettres` — Le mot le plus long avec 10 lettres tirées au sort\n"
             "🎩 `/pendu_foot` — Pendu : joueurs, clubs, stades, termes de foot\n"
-            "❓ `/qui_suis_je` — Devine le joueur grâce aux indices\n\n"
+            "❓ `/qui_suis_je` — Devine le joueur grâce aux indices\n"
+            "5️⃣ `/top5` — Top 5 à l'aveugle (orgas) : classe 5 joueurs donnés un par un, sans retour en arrière\n\n"
             "**🤝 Coopératif**\n"
             "🔲 `/squaretwist` — Retrouvez ensemble la place et l'orientation des cartes grâce aux indices (2 à 10 joueurs, celui qui lance choisit qui joue)\n\n"
             "🛑 `/arreter_jeu` — Arrête la partie en cours dans ce salon (lanceur ou orga)\n"
@@ -3215,6 +3222,37 @@ async def jeu_choisir_joueurs(interaction, titre, prefill, role_membres, minj, m
 # ==========================================================
 import time
 
+JEU_MALUS_RETARD = 2            # points retirés à chaque joueur qui dépasse le temps (la partie, elle, ne passe JAMAIS à la suite sans lui)
+
+
+async def jeu_attendre_strict(evt, fin, unite, manquants, avertir, penaliser, relancer):
+    """Attend `evt` jusqu'à l'échéance `fin` (time.time()).
+    • 1 « minute » (`unite` secondes) avant l'échéance : `avertir(manquants)` prévient les retardataires.
+    • À l'échéance : `penaliser(manquants)` applique le malus… mais on N'AVANCE JAMAIS sans eux : on continue d'attendre `evt`,
+      avec une relance (`relancer`) toutes les 3 minutes."""
+    async def attendre(delai):
+        try:
+            await asyncio.wait_for(evt.wait(), timeout=max(0.0, delai))
+            return True
+        except asyncio.TimeoutError:
+            return evt.is_set()
+
+    reste = fin - time.time()
+    if reste > unite and not evt.is_set():
+        if not await attendre(reste - unite):
+            m = manquants()
+            if m:
+                await avertir(m)
+    if await attendre(fin - time.time()):
+        return
+    await penaliser(manquants())
+    while not await attendre(3 * unite):
+        m = manquants()
+        if not m:
+            break
+        await relancer(m)
+
+
 CODENAMES_UNITE = 60            # une "minute" de jeu, en secondes (modifiable pour les tests)
 CODENAMES_REPRISE_MIN = 60      # après un redémarrage du bot : temps minimum redonné pour la phase en cours (secondes)
 CODENAMES_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codenames_parties.json")
@@ -3350,6 +3388,7 @@ class CodenamesPartie:
         self.panel_id = None
         self.tous = asyncio.Event()
         self.verrou = set()
+        self.retards_indice = set()                     # ids des joueurs qui ont dépassé le temps pour leur indice (malus déjà appliqué)
         self.totaux = {m.id: 0 for m in joueurs}
 
     def texte_panel(self) -> str:
@@ -3361,7 +3400,7 @@ class CodenamesPartie:
     def vers_dict(self) -> dict:
         tour = None
         if self.tour is not None and not self.tour.clos:
-            tour = {"fin": self.tour.fin, "jouer_id": self.tour.jouer_id,
+            tour = {"fin": self.tour.fin, "jouer_id": self.tour.jouer_id, "retards": sorted(self.tour.retards),
                     "etats": {str(uid): {"revele": {str(i): c for i, c in e.revele.items()}, "fini": e.fini, "raison": e.raison}
                               for uid, e in self.tour.etats.items()}}
         elif self.tour_sauve is not None:
@@ -3372,7 +3411,7 @@ class CodenamesPartie:
             "grilles": {str(uid): [mots, cols] for uid, (mots, cols) in self.grilles.items()},
             "indices": {str(uid): [mot, nb] for uid, (mot, nb) in self.indices.items()},
             "t_indice": self.t_indice, "t_grille": self.t_grille, "blanc_continue": self.blanc_continue, "phase": self.phase, "fin_indice": self.fin_indice,
-            "panel_id": self.panel_id, "espions": self.espions, "rang": self.rang,
+            "panel_id": self.panel_id, "espions": self.espions, "rang": self.rang, "retards_indice": sorted(self.retards_indice),
             "totaux": {str(uid): pts for uid, pts in self.totaux.items()}, "tour": tour,
         }
 
@@ -3387,6 +3426,7 @@ class CodenamesPartie:
         p.indices = {int(uid): (v[0], v[1]) for uid, v in d["indices"].items()}
         p.phase, p.fin_indice, p.panel_id = d["phase"], d["fin_indice"], d.get("panel_id")
         p.espions, p.rang = list(d["espions"]), d["rang"]
+        p.retards_indice = set(d.get("retards_indice", []))
         p.totaux = {m.id: d["totaux"].get(str(m.id), 0) for m in joueurs}
         p.tour_sauve = d.get("tour")
         p.ouvert = (p.phase == "indices")
@@ -3419,6 +3459,7 @@ class CodenamesTour:
         self.jouer_id = None                            # id du message « Jouer cette grille »
         self.agents = [m for m in partie.joueurs if m.id != espion.id]
         self.etats = {}                                 # user_id -> CodenamesEtat
+        self.retards = set()                            # ids des agents qui ont dépassé le temps (malus déjà appliqué)
         self.clos = False
         self.evt = asyncio.Event()
 
@@ -3766,6 +3807,9 @@ def codenames_resultat_embed(tour, resultats, score_espion, rang, total):
         color=discord.Color.orange())
     embed.add_field(name="Agents", value="\n".join(lignes) or "—", inline=False)
     embed.add_field(name="Espion", value=f"{tour.espion.display_name} : **{score_espion}** pt(s)", inline=False)
+    en_retard = [m.display_name for m in tour.agents if m.id in tour.retards]
+    if en_retard:
+        embed.add_field(name="⏰ Hors délai", value=f"{', '.join(en_retard)} : **−{JEU_MALUS_RETARD} pts** de malus chacun", inline=False)
     return embed
 
 
@@ -3783,6 +3827,7 @@ async def codenames_jouer_grille(partie, espion, rang, total):
             e.revele = {int(i): c for i, c in d["revele"].items()}
             e.fini, e.raison = d["fini"], d["raison"]
             tour.etats[int(uid)] = e
+        tour.retards = set(sauve.get("retards", []))
         tour.jouer_id = sauve["jouer_id"]
         try:
             msg = await partie.channel.fetch_message(sauve["jouer_id"])
@@ -3796,7 +3841,7 @@ async def codenames_jouer_grille(partie, espion, rang, total):
             f"Indice : **{indice.upper()} — {nombre}**\n"
             f"{pings}\n"
             f"Agents : cliquez sur **Jouer cette grille**, la grille s'ouvre **en privé**. "
-            f"Vous avez **{partie.t_grille} min**.",
+            f"Vous avez **{partie.t_grille} min** (passé ce délai : **−{JEU_MALUS_RETARD} pts**, et on vous attend quand même).",
             view=CodenamesJouerView())
         tour.jouer_id = msg.id
     else:
@@ -3806,15 +3851,33 @@ async def codenames_jouer_grille(partie, espion, rang, total):
     tour.verifier_fin()
     partie.sauver()
 
+    def manquants():
+        return [m for m in tour.agents if not (m.id in tour.etats and tour.etats[m.id].fini)]
+
+    def noms(liste):
+        return " ".join(m.mention for m in liste)
+
+    async def avertir(liste):
+        await partie.channel.send(f"⏰ **Plus qu'1 minute** sur la grille de {espion.display_name} : {noms(liste)}\n"
+                                  f"Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus.")
+
+    async def penaliser(liste):
+        neufs = [m for m in liste if m.id not in tour.retards]
+        for m in neufs:
+            tour.retards.add(m.id)
+            partie.totaux[m.id] = partie.totaux.get(m.id, 0) - JEU_MALUS_RETARD
+        partie.sauver()
+        if neufs:
+            await partie.channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {noms(neufs)}.\n"
+                                      f"On ne passe pas à la suite : la partie vous attend, finissez votre grille (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
+
+    async def relancer(liste):
+        await partie.channel.send(f"⌛ On attend toujours {noms(liste)} pour la grille de {espion.display_name}.")
+
     try:
-        await asyncio.wait_for(tour.evt.wait(), timeout=max(0.0, tour.fin - time.time()))
-    except asyncio.TimeoutError:
-        pass
+        await jeu_attendre_strict(tour.evt, tour.fin, CODENAMES_UNITE, manquants, avertir, penaliser, relancer)
     finally:
         tour.clos = True
-    for e in tour.etats.values():
-        if not e.fini:
-            e.fini, e.raison = True, "le temps est écoulé ⏰"
     try:
         await msg.edit(view=None)
     except discord.HTTPException:
@@ -3844,20 +3907,33 @@ async def codenames_derouler(partie, reprise=False):
             partie.fin_indice = max(partie.fin_indice, time.time() + CODENAMES_REPRISE_MIN)
             partie.sauver()
         partie.ouvert = True
-        while not partie.tous.is_set():
-            reste = partie.fin_indice - time.time()
-            if reste <= 0:
-                break
-            try:
-                if reste > 60:
-                    await asyncio.wait_for(partie.tous.wait(), timeout=reste - 60)
-                else:
-                    await asyncio.wait_for(partie.tous.wait(), timeout=reste)
-            except asyncio.TimeoutError:
-                if reste > 60:
-                    manquants = [m.mention for m in joueurs if m.id not in partie.indices]
-                    await channel.send(f"⏰ **Plus qu'1 minute** pour envoyer ton indice : {' '.join(manquants)}")
-                    partie.fin_indice = min(partie.fin_indice, time.time() + 60)
+        if len(partie.indices) >= len(joueurs):
+            partie.tous.set()
+
+        def manquants():
+            return [m for m in joueurs if m.id not in partie.indices]
+
+        def noms(liste):
+            return " ".join(m.mention for m in liste)
+
+        async def avertir(liste):
+            await channel.send(f"⏰ **Plus qu'1 minute** pour envoyer ton indice : {noms(liste)}\n"
+                               f"Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus.")
+
+        async def penaliser(liste):
+            neufs = [m for m in liste if m.id not in partie.retards_indice]
+            for m in neufs:
+                partie.retards_indice.add(m.id)
+                partie.totaux[m.id] = partie.totaux.get(m.id, 0) - JEU_MALUS_RETARD
+            partie.sauver()
+            if neufs:
+                await channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {noms(neufs)} qui n'ont pas envoyé leur indice.\n"
+                                   f"On ne passe pas à la suite : la partie attend tous les indices (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
+
+        async def relancer(liste):
+            await channel.send(f"⌛ On attend toujours l'indice de {noms(liste)}.")
+
+        await jeu_attendre_strict(partie.tous, partie.fin_indice, CODENAMES_UNITE, manquants, avertir, penaliser, relancer)
         partie.ouvert = False
         try:
             if partie.panel is not None:
@@ -3866,14 +3942,6 @@ async def codenames_derouler(partie, reprise=False):
             pass
 
         espions = [m for m in joueurs if m.id in partie.indices]
-        absents = [m for m in joueurs if m.id not in partie.indices]
-        if len(espions) < 2:
-            await channel.send("😕 Pas assez d'indices reçus : la partie est annulée.")
-            codenames_oublier(channel.id)
-            return
-        if absents:
-            await channel.send("⚠️ Pas d'indice de la part de " + ", ".join(m.mention for m in absents) +
-                               " : leur grille ne sera pas jouée (0 point en tant qu'espion).")
         partie.espions = [m.id for m in espions]
         partie.phase, partie.rang = "jeu", 0
         partie.sauver()
@@ -4013,7 +4081,8 @@ async def slash_codenames(
             "N'importe quel mot 🟥 compte. Ton tour s'arrête quand tu as trouvé le **nombre** de 🟥 de l'indice, "
             + ("au **1er ⬛** ou au **2e ⬜ d'affilée**, et tu ne peux **pas t'arrêter tout seul**. Un **⬜ seul ne met pas fin au tour**, mais les 🟥 trouvés **après** un ⬜ ne valent que **50 pts** au lieu de 100.\n"
                if blanc_continue else "au **2e ⬜** (le 1er est une seconde chance) ou au **1er ⬛**.\n")
-            + f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n\n"
+            + f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n"
+            + f"⏰ Passé le temps, la partie **n'avance jamais sans toi** : chaque retardataire prend **−{JEU_MALUS_RETARD} pts** de malus (prévenu 1 min avant) et on l'attend.\n\n"
             + partie.texte_panel(),
             view=CodenamesPanel())
         partie.panel_id = partie.panel.id
@@ -5248,7 +5317,7 @@ class Top10Partie:
             manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "notes_id": m.get("notes_id"),
                       "nombres": {str(u): n for u, n in m["nombres"].items()}, "phrases": {str(u): s for u, s in m["phrases"].items()},
                       "melange": m["melange"], "notes": {str(r): {str(a): n for a, n in ns.items()} for r, ns in m["notes"].items()},
-                      "valides": m["valides"]}
+                      "valides": m["valides"], "retards": m.get("retards", []), "retards_note": m.get("retards_note", [])}
         return {"channel": self.channel.id, "guild": getattr(getattr(self.channel, "guild", None), "id", None), "lanceur": self.lanceur_id,
                 "joueurs": [j.id for j in self.joueurs], "exclus": sorted(self.exclus), "meneurs": self.meneurs,
                 "t_phrase": self.t_phrase, "t_note": self.t_note, "rang": self.rang, "questions": self.questions,
@@ -5271,7 +5340,8 @@ class Top10Partie:
             p.manche = {"phase": m["phase"], "fin": m["fin"], "panel_id": m.get("panel_id"), "notes_id": m.get("notes_id"),
                         "nombres": {int(u): n for u, n in m["nombres"].items()}, "phrases": {int(u): s for u, s in m["phrases"].items()},
                         "melange": list(m["melange"]),
-                        "notes": {int(r): {int(a): n for a, n in ns.items()} for r, ns in m["notes"].items()}, "valides": list(m["valides"])}
+                        "notes": {int(r): {int(a): n for a, n in ns.items()} for r, ns in m["notes"].items()}, "valides": list(m["valides"]),
+                        "retards": list(m.get("retards", [])), "retards_note": list(m.get("retards_note", []))}
         return p
 
     def question(self):
@@ -5300,7 +5370,8 @@ def top10_nouvelle_manche(partie):
     nombres = top10_tirer_nombres([j.id for j in partie.joueurs], partie.historique)
     for u, n in nombres.items():
         partie.historique.setdefault(u, []).append(n)
-    return {"phase": "ecriture", "fin": 0.0, "panel_id": None, "notes_id": None, "nombres": nombres, "phrases": {}, "melange": [], "notes": {}, "valides": []}
+    return {"phase": "ecriture", "fin": 0.0, "panel_id": None, "notes_id": None, "nombres": nombres, "phrases": {}, "melange": [], "notes": {}, "valides": [],
+            "retards": [], "retards_note": []}
 
 
 # ---------- phase 1 : chacun écrit sa phrase ----------
@@ -5314,7 +5385,7 @@ class T10PhraseModal(discord.ui.Modal):
         self.info = discord.ui.TextInput(label="Question et échelle (ne pas modifier)", style=discord.TextStyle.paragraph, required=False,
                                          default=f"{question}\n\n1 = {bas}\n10 = {haut}\n\n>>> TON NOMBRE : {n} <<<", max_length=1000)
         self.add_item(self.info)
-        self.phrase = discord.ui.TextInput(label=f"Ta phrase pour le {n} / 10 (sans chiffre)"[:45], style=discord.TextStyle.paragraph,
+        self.phrase = discord.ui.TextInput(label=f"Ta phrase pour le {n} / 10 (sans ton nombre)"[:45], style=discord.TextStyle.paragraph,
                                            default=partie.manche["phrases"].get(uid), placeholder="Écris ta phrase ici…",
                                            max_length=T10_MAX_CAR, min_length=3, required=True)
         self.add_item(self.phrase)
@@ -5325,8 +5396,9 @@ class T10PhraseModal(discord.ui.Modal):
             await interaction.response.send_message("⌛ Cette manche n'accepte plus de phrases.", ephemeral=True)
             return
         texte = " ".join(str(self.phrase.value).split()).replace("`", "'")
-        if re.search(r"\d", texte):
-            await interaction.response.send_message("❌ Pas de chiffres dans ta phrase : on ne doit pas deviner ton nombre en le lisant ! Réécris-la.", ephemeral=True)
+        mon_nombre = p.manche["nombres"][self.uid]
+        if re.search(rf"(?<!\d){mon_nombre}(?!\d)", texte):
+            await interaction.response.send_message(f"❌ Tu as écrit ton nombre (**{mon_nombre}**) dans ta phrase : on ne doit pas le deviner en le lisant ! Réécris-la sans ce chiffre (les autres chiffres sont permis).", ephemeral=True)
             return
         p.manche["phrases"][self.uid] = texte
         p.sauver()
@@ -5358,7 +5430,7 @@ def top10_embed_question(partie):
     e.add_field(name="📏 L'échelle", value=f"**1** = {bas}\n**10** = {haut}", inline=False)
     e.add_field(name="🎲 Comment jouer",
                 value=("Clique sur **Écrire ma phrase** : je te donne **ton nombre** (le tien seulement, tous sont différents). "
-                       "Écris **une phrase** qui correspond à ce nombre sur l'échelle, **sans écrire le chiffre**. "
+                       "Écris **une phrase** qui correspond à ce nombre sur l'échelle, **sans écrire ton nombre** (les autres chiffres sont permis). "
                        "Ensuite un **meneur** (tu ne sais pas qui : il est révélé après l'écriture, et il écrit aussi une phrase) **note chaque phrase de 1 à 10** : plus sa note est proche de ton vrai nombre, plus tu gagnes de points !"), inline=False)
     return e
 
@@ -5545,23 +5617,33 @@ async def top10_manche(partie, reprise=False):
         if len(m["phrases"]) >= len(m["nombres"]):
             partie.evt.set()
         partie.sauver()
-        await top10_attendre(partie.evt, m["fin"])
+
+        def manquants_ecriture():
+            return [par[u] for u in m["nombres"] if u not in m["phrases"]]
+
+        async def avertir_e(liste):
+            await channel.send(f"⏰ **Plus qu'1 minute** pour écrire ta phrase : {' '.join(x.mention for x in liste)}\n"
+                               f"Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus (la manche n'est pas annulée).")
+
+        async def penaliser_e(liste):
+            neufs = [x for x in liste if x.id not in m["retards"]]
+            for x in neufs:
+                m["retards"].append(x.id)
+                partie.totaux[x.id] = partie.totaux.get(x.id, 0) - JEU_MALUS_RETARD
+            partie.sauver()
+            if neufs:
+                await channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {' '.join(x.mention for x in neufs)}.\n"
+                                   f"La manche n'est pas annulée : on vous attend, écrivez votre phrase (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
+
+        async def relancer_e(liste):
+            await channel.send(f"⌛ On attend toujours la phrase de {' '.join(x.mention for x in liste)}.")
+
+        await jeu_attendre_strict(partie.evt, m["fin"], T10_UNITE, manquants_ecriture, avertir_e, penaliser_e, relancer_e)
         m["phase"] = "notation"
         await top10_retirer_vue(partie.panel)
-        participants = [u for u in m["nombres"] if u in m["phrases"]]
-        absents = [par[u].mention for u in m["nombres"] if u not in m["phrases"]]
-        if absents:
-            await channel.send("⚠️ Pas de phrase de la part de " + ", ".join(absents) + " : ils ne sont pas dans cette manche (0 point).")
-        if len(participants) < 3:
-            await channel.send("😕 Moins de 3 phrases reçues : manche annulée.")
-            m["phase"] = "annulee"
-            return
+        participants = list(m["nombres"])
         random.shuffle(participants)
         m["melange"], m["notes"], m["valides"], m["fin"], m["notes_id"] = participants, {}, [], 0.0, None
-        if partie.meneur_id() not in participants:
-            await channel.send(f"😕 Le meneur {par[partie.meneur_id()].mention} n'a pas écrit de phrase : manche annulée.")
-            m["phase"] = "annulee"
-            return
         partie.sauver()
 
     # --- notation par tous les joueurs ---
@@ -5584,12 +5666,27 @@ async def top10_manche(partie, reprise=False):
         if m["valides"]:
             partie.notes_evt.set()
         partie.sauver()
-        await top10_attendre(partie.notes_evt, m["fin"])
+        meneur_m = par[partie.meneur_id()]
+
+        def manquants_note():
+            return [] if m["valides"] else [meneur_m]
+
+        async def avertir_n(liste):
+            await channel.send(f"⏰ {meneur_m.mention}, **plus qu'1 minute** pour valider tes notes ! Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus.")
+
+        async def penaliser_n(liste):
+            if liste and meneur_m.id not in m["retards_note"]:
+                m["retards_note"].append(meneur_m.id)
+                partie.totaux[meneur_m.id] = partie.totaux.get(meneur_m.id, 0) - JEU_MALUS_RETARD
+                partie.sauver()
+                await channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {meneur_m.mention}.\n"
+                                   f"La manche n'est pas annulée : on t'attend, clique sur **Noter les phrases** (`/arreter_jeu` pour un orga si besoin).")
+
+        async def relancer_n(liste):
+            await channel.send(f"⌛ On attend toujours les notes de {meneur_m.mention}.")
+
+        await jeu_attendre_strict(partie.notes_evt, m["fin"], T10_UNITE, manquants_note, avertir_n, penaliser_n, relancer_n)
         await top10_retirer_vue(msg)
-        if not m["valides"]:
-            m["phase"] = "annulee"
-            await channel.send(f"⌛ {par[partie.meneur_id()].mention} n'a pas validé ses notes à temps : manche annulée, personne ne marque de point.")
-            return
         m["phase"] = "revele"
 
     # --- révélation et points ---
@@ -5612,6 +5709,11 @@ async def top10_manche(partie, reprise=False):
         partie.totaux[meneur.id] = partie.totaux.get(meneur.id, 0) + pts_noteur.get(meneur.id, 0)
         lignes.append("")
         lignes.append(f"🎤 **Meneur : {meneur.display_name}** → 2 × la moyenne des points de ses notes = **{pts_noteur.get(meneur.id, 0):+d} pts**")
+        retardataires = [par[u].display_name for u in m.get("retards", []) if u in par]
+        if retardataires:
+            lignes.append(f"⏰ Phrase hors délai : {', '.join(retardataires)} (**−{JEU_MALUS_RETARD} pts** chacun)")
+        if m.get("retards_note"):
+            lignes.append(f"⏰ Notes hors délai : {meneur.display_name} (**−{JEU_MALUS_RETARD} pts**)")
         blocs, cur = [], ""
         for l in lignes:
             if cur and len(cur) + len(l) + 1 > 3500:
@@ -5721,7 +5823,7 @@ async def top10_reprendre(bot_instance):
     pas_meneur_1="(Optionnel) un joueur qui ne pourra pas être meneur",
     pas_meneur_2="(Optionnel) un autre joueur qui ne pourra pas être meneur",
     pas_meneur_3="(Optionnel) un autre joueur qui ne pourra pas être meneur",
-    temps_phrase="Minutes laissées pour écrire sa phrase (défaut : 3)",
+    temps_phrase="Minutes laissées pour écrire sa phrase (défaut : 4)",
     temps_notation="Minutes laissées au meneur pour noter (défaut : 4)"
 )
 async def slash_top10(
@@ -5730,7 +5832,7 @@ async def slash_top10(
     pas_meneur_1: discord.Member = None,
     pas_meneur_2: discord.Member = None,
     pas_meneur_3: discord.Member = None,
-    temps_phrase: app_commands.Range[int, 1, 15] = 3,
+    temps_phrase: app_commands.Range[int, 1, 15] = 4,
     temps_notation: app_commands.Range[int, 1, 15] = 4
 ):
     # Commande réservée aux orgas : aux autres on ne dévoile rien.
@@ -5773,12 +5875,959 @@ async def slash_top10(
             f"• Les autres : selon l'écart entre la note du meneur et ton vrai nombre : 🎯 **+10 pts** si c'est exact · **+5** à 1 d'écart · **0** à 2 · **−5** à 3 · **−10** à 4 ou plus.\n"
             f"• Le meneur : **2 × la moyenne** des points que ses notes ont rapportés aux joueurs.\n"
             f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total.\n"
-            f"⏳ {temps_phrase} min pour écrire · {temps_notation} min pour noter.")
+            f"⏳ {temps_phrase} min pour écrire · {temps_notation} min pour noter.\n"
+            f"⏰ Passé le temps, **la manche n'est jamais annulée** : chaque retardataire prend **−{JEU_MALUS_RETARD} pts** (prévenu 1 min avant) et on l'attend.")
         partie.sauver()
         await top10_derouler(partie)
     finally:
         if partie is not None and T10_PARTIES.get(channel.id) is partie:
             T10_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+# ==========================================================
+# 5️⃣ TOP 5 À L'AVEUGLE (orgas) — classe 5 joueurs (donnés un par un) selon une stat de foot
+# ==========================================================
+# Les 5 joueurs d'une manche sont tirés au hasard dans un réservoir vérifié : ils ne sont PAS forcément le top 5 de la stat.
+# Stats anciennes / figées uniquement (joueurs retirés, saisons terminées), jamais d'égalité de valeur dans un réservoir.
+# Chaque ligne : (nom, valeur affichée à la révélation). Valeur "" = non affichée (sources divergentes de ±1-4 mais l'ordre est unanime).
+TOP5_STATS = [
+    # "top" = réservoir vérifié (du plus haut au plus bas, valeurs strictement décroissantes, une seule personne par valeur).
+    # À chaque manche, 5 entrées sont tirées au hasard dans ce réservoir : elles ne sont pas forcément les 5 premières.
+    {"titre": "Meilleurs buteurs de l'histoire de la Bundesliga", "mesure": "buts en Bundesliga",
+     "top": [
+         ("Gerd Müller", "365"),
+         ("Robert Lewandowski", "312"),
+         ("Klaus Fischer", "268"),
+         ("Jupp Heynckes", "220"),
+         ("Manfred Burgsmüller", "213"),
+         ("Claudio Pizarro", "197"),
+         ("Ulf Kirsten", "181"),
+         ("Stefan Kuntz", "179"),
+         ("Klaus Allofs", "177"),
+         ("Mario Gómez", "170"),
+         ("Hannes Löhr", "166"),
+         ("Karl-Heinz Rummenigge", "162"),
+         ("Bernd Hölzenbein", "160"),
+         ("Fritz Walter", "157"),
+         ("Marco Reus", "156"),
+         ("Thomas Müller", "150"),
+         ("Thomas Allofs", "148"),
+         ("Stefan Kießling", "144"),
+         ("Bernd Nickel", "141"),
+         ("Uwe Seeler", "137"),
+         ("Horst Hrubesch", "136"),
+         ("Giovane Élber", "133"),
+         ("Rudi Völler", "132"),
+         ("Michael Zorc", "131"),
+         ("Karl Allgöwer", "129"),
+         ("Dieter Hoeneß", "127"),
+         ("Martin Max", "126"),
+         ("Georg Volkert", "125"),
+         ("Frank Mill", "123"),
+         ("Miroslav Klose", "121"),
+         ("Roland Wohlfarth", "120"),
+         ("Bernd Rupp", "119"),
+         ("Pierre Littbarski", "116"),
+         ("Lothar Emmerich", "115"),
+         ("Reiner Geye", "113"),
+         ("Kevin Kurányi", "111"),
+         ("Jürgen Klinsmann", "110"),
+         ("Jürgen Grabowski", "109"),
+         ("Klaus Toppmöller", "108"),
+         ("Uwe Rahn", "107"),
+         ("Aílton", "106"),
+         ("Bruno Labbadia", "103"),
+         ("Marco Bode", "101"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Bundesliga", "mesure": "matchs de Bundesliga",
+     "top": [
+         ("Charly Körbel", "602"),
+         ("Manfred Kaltz", "581"),
+         ("Oliver Kahn", "557"),
+         ("Klaus Fichtel", "552"),
+         ("Miroslav Votava", "546"),
+         ("Klaus Fischer", "535"),
+         ("Eike Immel", "534"),
+         ("Willi Neuberger", ""),
+         ("Michael Lameck", "518"),
+         ("Uli Stein", "512"),
+         ("Thomas Müller", "503"),
+         ("Stefan Reuter", "502"),
+         ("Bernard Dietz", "495"),
+         ("Ditmar Jakobs", "493"),
+         ("Claudio Pizarro", "490"),
+         ("Reiner Geye", "485"),
+         ("Dieter Burdenski", "478"),
+         ("Sepp Maier", "473"),
+         ("Oliver Reck", "471"),
+         ("Christian Wörns", "469"),
+         ("Toni Schumacher", "464"),
+         ("Michael Zorc", "463"),
+         ("Franz-Josef Tenhagen", "457"),
+         ("Norbert Nigbur", "456"),
+         ("Rolf Rüssmann", "453"),
+         ("Stefan Kuntz", "449"),
+         ("Manfred Burgsmüller", "447"),
+         ("Olaf Thon", "443"),
+         ("Mats Hummels", "442"),
+         ("Jürgen Grabowski", "441"),
+         ("Gerd Zewe", "440"),
+         ("Michael Frontzeck", "436"),
+         ("Wolfgang Kleff", "433"),
+         ("Christian Gentner", "430"),
+         ("Andreas Möller", "429"),
+         ("Gerd Müller", "427"),
+         ("Bernd Nickel", "426"),
+         ("Franz Beckenbauer", "424"),
+         ("Sigfried Held", "422"),
+         ("Gonzalo Castro", "421"),
+         ("Horst-Dieter Höttges", "420"),
+         ("Heinz Simmet", "419"),
+         ("Rudi Bommer", "417"),
+         ("Georg Schwarzenbeck", "416"),
+         ("Dieter Bast", "412"),
+         ("Georg Volkert", "410"),
+         ("Wolfgang Overath", "409"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Liga", "mesure": "buts en Liga",
+     "top": [
+         ("Lionel Messi", "474"),
+         ("Cristiano Ronaldo", "311"),
+         ("Telmo Zarra", ""),
+         ("Hugo Sánchez", "234"),
+         ("Raúl", "228"),
+         ("Alfredo Di Stéfano", "227"),
+         ("César Rodríguez", ""),
+         ("Quini", "219"),
+         ("Pahiño", ""),
+         ("Mundo", "195"),
+         ("David Villa", "186"),
+         ("Guillermo Gorostiza", "183"),
+         ("Juan Arza", "182"),
+         ("Luis Suárez", "179"),
+         ("Samuel Eto'o", "162"),
+         ("Luis Aragonés", "160"),
+         ("Aritz Aduriz", "158"),
+         ("Ferenc Puskás", "156"),
+         ("Julio Salinas", "152"),
+         ("Adrián Escudero", "150"),
+         ("Dani", "147"),
+         ("Raúl Tamudo", "146"),
+         ("Silvestre Igoa", "140"),
+         ("Manuel Badenes", "139"),
+         ("László Kubala", "138"),
+         ("José Luis Panizo", "136"),
+         ("Jesús María Satrústegui", "133"),
+         ("Joaquín Murillo", "131"),
+         ("Fernando Ansola", "130"),
+         ("Lyuboslav Penev", "129"),
+         ("Diego Forlán", "128"),
+         ("Paco Campos", "127"),
+         ("Mario Kempes", "126"),
+         ("Epi Fernández", "125"),
+         ("Fernando Morientes", "124"),
+         ("Emilio Butragueño", "123"),
+         ("Herrerita", "119"),
+         ("Ronaldo (Brésil)", "117"),
+         ("Waldo", "115"),
+         ("José Juncosa", "114"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire du Real Madrid", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Cristiano Ronaldo", ""),
+         ("Karim Benzema", "354"),
+         ("Raúl", "323"),
+         ("Alfredo Di Stéfano", "308"),
+         ("Santillana", "290"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot du Real Madrid", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Raúl", "741"),
+         ("Iker Casillas", "725"),
+         ("Manolo Sanchís", "710"),
+         ("Sergio Ramos", "671"),
+         ("Karim Benzema", "648"),
+         ("Santillana", "645"),
+         ("Fernando Hierro", ""),
+         ("Luka Modrić", "597"),
+         ("José Antonio Camacho", "577"),
+         ("Pirri", ""),
+         ("Marcelo", "546"),
+         ("Guti", "542"),
+         ("Roberto Carlos", "527"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot du FC Barcelone", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Lionel Messi", "778"),
+         ("Xavi", "767"),
+         ("Sergio Busquets", "722"),
+         ("Andrés Iniesta", "674"),
+         ("Gerard Piqué", "616"),
+         ("Carles Puyol", "593"),
+         ("Migueli", "550"),
+         ("Víctor Valdés", "536"),
+         ("Jordi Alba", "459"),
+         ("Carles Rexach", "449"),
+         ("Guillermo Amor", "421"),
+         ("Andoni Zubizarreta", "410"),
+         ("Dani Alves", "408"),
+         ("Joan Segarra", "405"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Serie A", "mesure": "buts en Serie A",
+     "top": [
+         ("Silvio Piola", "274"),
+         ("Francesco Totti", "250"),
+         ("Gunnar Nordahl", ""),
+         ("Giuseppe Meazza", "216"),
+         ("Antonio Di Natale", "209"),
+         ("Roberto Baggio", "205"),
+         ("Kurt Hamrin", "190"),
+         ("Alessandro Del Piero", "188"),
+         ("Gabriel Batistuta", "183"),
+         ("Fabio Quagliarella", ""),
+         ("Giampiero Boniperti", "178"),
+         ("Amedeo Amadei", "174"),
+         ("Giuseppe Savoldi", "168"),
+         ("Guglielmo Gabetto", "164"),
+         ("Roberto Boninsegna", "162"),
+         ("Luca Toni", "157"),
+         ("Filippo Inzaghi", "156"),
+         ("Luís Vinício", "155"),
+         ("István Nyers", "153"),
+         ("Adriano Bassetto", "149"),
+         ("Omar Sívori", "147"),
+         ("Christian Vieri", "142"),
+         ("Vincenzo Montella", "141"),
+         ("John Hansen", "139"),
+         ("Enrico Chiesa", "138"),
+         ("Sergio Brighenti", "136"),
+         ("Roberto Pruzzo", "133"),
+         ("Alessandro Altobelli", "132"),
+         ("Felice Borel", "131"),
+         ("Ezio Pascutti", "130"),
+         ("Roberto Bettega", "129"),
+         ("Gianni Rivera", "128"),
+         ("Andriy Shevchenko", "127"),
+         ("Gonzalo Higuaín", "125"),
+         ("Pietro Ferraris", "124"),
+         ("David Trezeguet", "123"),
+         ("Cristiano Lucarelli", "120"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Serie A de l'histoire", "mesure": "matchs de Serie A",
+     "top": [
+         ("Gianluigi Buffon", "657"),
+         ("Paolo Maldini", "647"),
+         ("Francesco Totti", "619"),
+         ("Javier Zanetti", "615"),
+         ("Gianluca Pagliuca", "592"),
+         ("Dino Zoff", "570"),
+         ("Samir Handanović", "566"),
+         ("Pietro Vierchowod", "562"),
+         ("Fabio Quagliarella", "556"),
+         ("Roberto Mancini", "541"),
+         ("Silvio Piola", "537"),
+         ("Enrico Albertosi", "532"),
+         ("Gianni Rivera", "527"),
+         ("Giuseppe Bergomi", "519"),
+         ("Alberto Gilardino", "514"),
+         ("Ciro Ferrara", "500"),
+         ("Giovanni Galli", "496"),
+         ("Tarcisio Burgnich", "494"),
+         ("Andrea Pirlo", "493"),
+         ("Giuseppe Favalli", "486"),
+         ("Alessandro Del Piero", "478"),
+         ("Giacinto Facchetti", "475"),
+         ("Franco Baresi", "470"),
+         ("Pietro Ferraris", "469"),
+         ("Sergio Cervato", "466"),
+         ("Franco Causio", "460"),
+         ("Daniele De Rossi", "459"),
+         ("Alessandro Costacurta", "458"),
+         ("Roberto Baggio", "452"),
+         ("Dario Dainelli", "446"),
+         ("Antonio Di Natale", "445"),
+         ("Giampiero Boniperti", "443"),
+         ("Mario Corso", "436"),
+         ("Giorgio Chiellini", "430"),
+         ("Giacomo Mari", "426"),
+         ("Franco Janich", "425"),
+         ("Amedeo Amadei", "423"),
+         ("Luca Marchegiani", "422"),
+         ("Fabio Cannavaro", "421"),
+         ("Morgan De Sanctis", "419"),
+         ("Alessandro Nesta", "417"),
+         ("Francesco Antonioli", "416"),
+         ("Cesare Maldini", "412"),
+         ("Massimo Gobbi", "411"),
+         ("Marek Hamšík", "409"),
+         ("Sergio Santarini", "406"),
+         ("Giorgio Ferrini", "405"),
+         ("Mauro Tassotti", "404"),
+         ("Sandro Salvadore", "403"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot de l'Inter", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Javier Zanetti", "858"),
+         ("Giuseppe Bergomi", "756"),
+         ("Giacinto Facchetti", "634"),
+         ("Sandro Mazzola", "565"),
+         ("Giuseppe Baresi", "559"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot du Milan AC", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Paolo Maldini", "902"),
+         ("Franco Baresi", "719"),
+         ("Alessandro Costacurta", "663"),
+         ("Gianni Rivera", "658"),
+         ("Mauro Tassotti", "583"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Juventus", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Alessandro Del Piero", "290"),
+         ("Giampiero Boniperti", "182"),
+         ("Roberto Bettega", "179"),
+         ("David Trezeguet", "171"),
+         ("Omar Sívori", "165"),
+         ("Felice Borel", "163"),
+         ("Pietro Anastasi", "132"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Ligue 1 (Division 1)", "mesure": "buts en première division française",
+     "top": [
+         ("Delio Onnis", "299"),
+         ("Bernard Lacombe", "255"),
+         ("Hervé Revelli", "216"),
+         ("Roger Courtois", "210"),
+         ("Thadée Cisowski", "206"),
+         ("Roger Piantoni", "203"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Ligue 1 (Division 1)", "mesure": "matchs de Ligue 1",
+     "top": [
+         ("Mickaël Landreau", ""),
+         ("Jean-Luc Ettori", "602"),
+         ("Jean-Luc Dropsy", ""),
+         ("Dominique Baratelli", "593"),
+         ("Alain Giresse", "587"),
+         ("Sylvain Kastendeuch", "577"),
+         ("Gérard Bertrand-Demanes", "531"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire du PSG", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Kylian Mbappé", "256"),
+         ("Edinson Cavani", "200"),
+         ("Zlatan Ibrahimović", "156"),
+         ("Neymar", "118"),
+         ("Pauleta", "109"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot de Manchester United", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Ryan Giggs", "963"),
+         ("Bobby Charlton", "758"),
+         ("Paul Scholes", "718"),
+         ("Bill Foulkes", "688"),
+         ("Gary Neville", "602"),
+         ("Wayne Rooney", "559"),
+         ("David de Gea", "544"),
+         ("Alex Stepney", "539"),
+         ("Tony Dunne", "535"),
+         ("Denis Irwin", "529"),
+         ("Joe Spence", "510"),
+         ("Arthur Albiston", "485"),
+         ("Roy Keane", "480"),
+         ("Brian McClair", "471"),
+         ("George Best", "470"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de Manchester United", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Wayne Rooney", "253"),
+         ("Bobby Charlton", "249"),
+         ("Denis Law", "237"),
+         ("Jack Rowley", "211"),
+         ("George Best", "179"),
+         ("Ryan Giggs", "168"),
+         ("Mark Hughes", "163"),
+         ("Paul Scholes", "155"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de Manchester City", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Sergio Agüero", "260"),
+         ("Eric Brook", ""),
+         ("Tommy Johnson", "166"),
+         ("Colin Bell", "153"),
+         ("Joe Hayes", "152"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de Liverpool", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Ian Rush", "346"),
+         ("Roger Hunt", "285"),
+         ("Gordon Hodgson", "241"),
+         ("Billy Liddell", "228"),
+         ("Steven Gerrard", "186"),
+         ("Robbie Fowler", "183"),
+         ("Kenny Dalglish", "172"),
+         ("Michael Owen", "158"),
+         ("Harry Chambers", "151"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot de Liverpool", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Ian Callaghan", "857"),
+         ("Jamie Carragher", "737"),
+         ("Steven Gerrard", "710"),
+         ("Billy Liddell", "534"),
+         ("Kenny Dalglish", "515"),
+         ("Ronnie Whelan", "493"),
+         ("Phil Thompson", "477"),
+         ("Steve Heighway", "475"),
+         ("Elisha Scott", "468"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire d'Arsenal", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Thierry Henry", "228"),
+         ("Ian Wright", "185"),
+         ("Cliff Bastin", "178"),
+         ("John Radford", "149"),
+         ("Jimmy Lishman", "137"),
+         ("Robin van Persie", "132"),
+         ("Joe Hulme", "125"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de Chelsea", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Frank Lampard", "211"),
+         ("Bobby Tambling", "202"),
+         ("Kerry Dixon", "193"),
+         ("Didier Drogba", "164"),
+         ("Peter Osgood", "150"),
+         ("Jimmy Greaves", "132"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot de Chelsea", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Ron Harris", "795"),
+         ("Peter Bonetti", "729"),
+         ("John Terry", "717"),
+         ("Frank Lampard", "648"),
+         ("John Hollins", "592"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de Tottenham", "mesure": "buts (toutes compétitions)",
+     "top": [
+         ("Harry Kane", "280"),
+         ("Jimmy Greaves", "266"),
+         ("Bobby Smith", "208"),
+         ("Martin Chivers", "174"),
+         ("Alan Gilzean", "133"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs sous le maillot de Tottenham", "mesure": "matchs (toutes compétitions)",
+     "top": [
+         ("Steve Perryman", ""),
+         ("Gary Mabbutt", "611"),
+         ("Pat Jennings", "590"),
+         ("Cyril Knowles", "506"),
+         ("Glenn Hoddle", "490"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Premier League", "mesure": "matchs de Premier League",
+     "top": [
+         ("Gareth Barry", "653"),
+         ("Ryan Giggs", "632"),
+         ("Frank Lampard", "609"),
+         ("David James", "572"),
+         ("Gary Speed", "535"),
+         ("Emile Heskey", "516"),
+         ("Mark Schwarzer", "514"),
+         ("Jamie Carragher", "508"),
+         ("Phil Neville", "505"),
+         ("Steven Gerrard", "504"),
+         ("Sol Campbell", "503"),
+         ("Paul Scholes", "499"),
+         ("Jermain Defoe", "496"),
+         ("John Terry", "492"),
+         ("Wayne Rooney", "491"),
+         ("Michael Carrick", "481"),
+         ("Sylvain Distin", "469"),
+         ("Peter Crouch", "468"),
+         ("Aaron Hughes", "455"),
+         ("Shay Given", "451"),
+         ("Brad Friedel", "450"),
+         ("John O'Shea", "445"),
+         ("Kevin Davies", "444"),
+         ("Petr Čech", "443"),
+         ("Alan Shearer", "441"),
+         ("Jussi Jääskeläinen", "436"),
+         ("Richard Dunne", "431"),
+         ("Gareth Southgate", "426"),
+         ("Leighton Baines", "420"),
+         ("Teddy Sheringham", "418"),
+         ("Danny Murphy", "417"),
+         ("Andy Cole", "414"),
+         ("Nicky Butt", "411"),
+         ("Stewart Downing", "408"),
+         ("Kevin Nolan", "401"),
+         ("Gary Neville", "400"),
+         ("Tim Howard", "399"),
+         ("Lee Bowyer", "397"),
+         ("Damien Duff", "392"),
+         ("Aaron Lennon", "388"),
+         ("Ashley Cole", "385"),
+         ("George Boateng", "384"),
+         ("Robbie Fowler", "379"),
+         ("Joe Cole", "378"),
+         ("Stephen Carr", "377"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Premier League", "mesure": "buts en Premier League",
+     "top": [
+         ("Alan Shearer", "260"),
+         ("Harry Kane", "213"),
+         ("Wayne Rooney", "208"),
+         ("Andy Cole", "187"),
+         ("Sergio Agüero", "184"),
+         ("Frank Lampard", "177"),
+         ("Thierry Henry", "175"),
+         ("Robbie Fowler", "163"),
+         ("Jermain Defoe", "162"),
+         ("Michael Owen", "150"),
+         ("Les Ferdinand", "149"),
+         ("Teddy Sheringham", "146"),
+         ("Robin van Persie", "144"),
+         ("Jimmy Floyd Hasselbaink", "127"),
+         ("Robbie Keane", "126"),
+         ("Nicolas Anelka", "125"),
+         ("Dwight Yorke", "123"),
+         ("Steven Gerrard", "120"),
+         ("Ian Wright", "113"),
+         ("Sadio Mané", "111"),
+         ("Emile Heskey", "110"),
+         ("Ryan Giggs", "109"),
+         ("Peter Crouch", "108"),
+         ("Paul Scholes", "107"),
+         ("Darren Bent", "106"),
+         ("Didier Drogba", "104"),
+         ("Cristiano Ronaldo", "103"),
+         ("Matt Le Tissier", "100"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Ligue des champions (qui ne jouent plus en C1)", "mesure": "buts en Ligue des champions",
+     "top": [
+         ("Cristiano Ronaldo", "140"),
+         ("Lionel Messi", "129"),
+         ("Karim Benzema", "90"),
+         ("Raúl", "71"),
+         ("Thomas Müller", "57"),
+         ("Ruud van Nistelrooy", "56"),
+         ("Thierry Henry", "50"),
+         ("Alfredo Di Stéfano", "49"),
+         ("Andriy Shevchenko", "48"),
+         ("Filippo Inzaghi", "46"),
+         ("Didier Drogba", "44"),
+         ("Neymar", "43"),
+         ("Alessandro Del Piero", "42"),
+         ("Sergio Agüero", "41"),
+         ("Ferenc Puskás", "36"),
+         ("Edinson Cavani", "35"),
+         ("Gerd Müller", "34"),
+         ("Fernando Morientes", "33"),
+         ("Arjen Robben", "31"),
+         ("Wayne Rooney", "30"),
+         ("David Trezeguet", "29"),
+         ("Jean-Pierre Papin", "28"),
+         ("Sadio Mané", "27"),
+         ("Mario Gómez", "26"),
+         ("Mário Jardel", "25"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Ligue des champions (qui n'y jouent plus)", "mesure": "matchs de Ligue des champions",
+     "top": [
+         ("Cristiano Ronaldo", "183"),
+         ("Iker Casillas", "177"),
+         ("Lionel Messi", "163"),
+         ("Xavi", "151"),
+         ("Raúl", "142"),
+         ("Andrés Iniesta", "130"),
+         ("Sergio Busquets", "129"),
+         ("Gerard Piqué", "124"),
+         ("Carles Puyol", "115"),
+         ("Gianluigi Buffon", "113"),
+         ("Paolo Maldini", "109"),
+     ]},
+    {"titre": "Joueurs les plus sélectionnés de l'histoire (internationaux retirés)", "mesure": "sélections",
+     "top": [
+         ("Ahmed Hassan", "184"),
+         ("Sergio Ramos", "180"),
+         ("Claudio Suárez", "178"),
+         ("Hossam Hassan", "177"),
+         ("Gianluigi Buffon", "176"),
+         ("Mohamed Al-Deayea", "173"),
+         ("Iván Hurtado", "168"),
+         ("Iker Casillas", "167"),
+         ("Cobi Jones", "164"),
+         ("Diego Godín", "161"),
+         ("Essam El-Hadary", "159"),
+         ("Jan Vertonghen", "157"),
+         ("Landon Donovan", "155"),
+         ("Lothar Matthäus", "150"),
+         ("Rafael Márquez", "148"),
+         ("Javier Mascherano", "147"),
+         ("Robbie Keane", "146"),
+         ("Hugo Lloris", "145"),
+     ]},
+    {"titre": "Joueurs les plus sélectionnés de l'histoire de l'équipe d'Espagne", "mesure": "sélections",
+     "top": [
+         ("Sergio Ramos", "180"),
+         ("Iker Casillas", "167"),
+         ("Sergio Busquets", "143"),
+         ("Xavi", "133"),
+         ("Andrés Iniesta", "131"),
+         ("Andoni Zubizarreta", "126"),
+         ("Xabi Alonso", "114"),
+         ("Carles Puyol", "100"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de l'équipe d'Espagne", "mesure": "buts en sélection",
+     "top": [
+         ("David Villa", "59"),
+         ("Raúl", "44"),
+         ("Fernando Torres", "38"),
+         ("David Silva", "35"),
+         ("Fernando Hierro", "29"),
+         ("Fernando Morientes", "27"),
+         ("Emilio Butragueño", "26"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de l'équipe d'Allemagne", "mesure": "buts en sélection",
+     "top": [
+         ("Miroslav Klose", "71"),
+         ("Gerd Müller", "68"),
+         ("Lukas Podolski", ""),
+         ("Karl-Heinz Rummenigge", "45"),
+         ("Uwe Seeler", "43"),
+         ("Michael Ballack", "42"),
+         ("Oliver Bierhoff", "37"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de l'équipe de France (joueurs qui ne jouent plus en Bleu)", "mesure": "buts en sélection",
+     "top": [
+         ("Olivier Giroud", ""),
+         ("Thierry Henry", "51"),
+         ("Michel Platini", "41"),
+         ("Karim Benzema", "37"),
+         ("David Trezeguet", "34"),
+         ("Zinédine Zidane", "31"),
+         ("Youri Djorkaeff", "28"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la sélection du Brésil (joueurs retirés)", "mesure": "buts en sélection",
+     "top": [
+         ("Pelé", "77"),
+         ("Ronaldo", "62"),
+         ("Romário", ""),
+         ("Zico", ""),
+         ("Bebeto", ""),
+         ("Rivaldo", "35"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire de la Coupe du monde (joueurs retirés)", "mesure": "buts en Coupe du monde",
+     "top": [
+         ("Miroslav Klose", "16"),
+         ("Ronaldo (Brésil)", "15"),
+         ("Gerd Müller", "14"),
+         ("Just Fontaine", "13"),
+         ("Pelé", "12"),
+         ("Gabriel Batistuta", "10"),
+     ]},
+    {"titre": "Plus de buts marqués par un joueur sur une seule Coupe du monde", "mesure": "buts sur le tournoi",
+     "top": [
+         ("Just Fontaine (1958)", "13"),
+         ("Sándor Kocsis (1954)", "11"),
+         ("Gerd Müller (1970)", "10"),
+         ("Eusébio (1966)", "9"),
+         ("Ronaldo (2002)", "8"),
+         ("Grzegorz Lato (1974)", "7"),
+     ]},
+    {"titre": "Saisons de Premier League classées par nombre de points", "mesure": "points sur la saison",
+     "top": [
+         ("Manchester City 2017-18", "100"),
+         ("Liverpool 2019-20", "99"),
+         ("Manchester City 2018-19", "98"),
+         ("Liverpool 2018-19", "97"),
+         ("Chelsea 2004-05", "95"),
+     ]},
+    {"titre": "Saisons de Bundesliga classées par nombre de points", "mesure": "points sur la saison",
+     "top": [
+         ("Bayern 2012-13", "91"),
+         ("Bayern 2013-14", "90"),
+         ("Dortmund 2011-12", "81"),
+         ("Dortmund 2019-20", "69"),
+         ("Dortmund 2012-13", "66"),
+     ]},
+    {"titre": "Saisons de Liga classées par nombre de points", "mesure": "points sur la saison",
+     "top": [
+         ("Barcelone 2012-13", "100"),
+         ("Barcelone 2009-10", "99"),
+         ("Real Madrid 2009-10", "96"),
+         ("Real Madrid 2023-24", "95"),
+         ("Barcelone 2017-18", "93"),
+     ]},
+    {"titre": "Saisons de championnat classées par nombre de points (grands championnats)", "mesure": "points sur la saison",
+     "top": [
+         ("Juventus 2013-14 (Serie A)", "102"),
+         ("Manchester City 2017-18 (Premier League)", "100"),
+         ("Liverpool 2019-20 (Premier League)", "99"),
+         ("Manchester City 2018-19 (Premier League)", "98"),
+         ("Inter 2006-07 (Serie A)", "97"),
+         ("PSG 2015-16 (Ligue 1)", "96"),
+         ("Bayern 2012-13 (Bundesliga)", "91"),
+         ("Bayern 2013-14 (Bundesliga)", "90"),
+     ]},
+    {"titre": "Joueurs avec le plus de matchs de Liga de l'histoire", "mesure": "matchs de Liga",
+     "top": [
+         ("Andoni Zubizarreta", "622"),
+         ("Raúl García", "609"),
+         ("Raúl", "550"),
+         ("Eusebio", "543"),
+         ("Francisco Buyo", "542"),
+         ("Sergio Ramos", "536"),
+         ("Manolo Sanchís", "523"),
+         ("Lionel Messi", "520"),
+         ("Iker Casillas", "510"),
+         ("Xavi", "505"),
+         ("Miquel Soler", "504"),
+         ("Fernando Hierro", "497"),
+         ("José Mari Bakero", "483"),
+         ("Sergio Busquets", "481"),
+         ("Joaquín Alonso", "479"),
+         ("José Ramón Esnaola", "469"),
+         ("José Ángel Iribar", "466"),
+         ("Miguel Ángel Nadal", "463"),
+         ("Santillana", "461"),
+         ("Juan Antonio Larrañaga", "460"),
+         ("Manuel Jiménez", "458"),
+         ("Jesús María Zamora", "455"),
+         ("Cristóbal", "454"),
+         ("Aitor Begiristain", "453"),
+         ("Joseba Etxeberria", "452"),
+         ("Quini", "448"),
+         ("Pedro Munitis", "447"),
+         ("Ismael Urzaiz", "445"),
+         ("Aritz Aduriz", "443"),
+         ("Andrés Iniesta", "442"),
+         ("Karim Benzema", "439"),
+         ("Paco Gento", "437"),
+         ("Dani Alves", "436"),
+         ("Gallego", "433"),
+         ("Patxi Salinas", "432"),
+         ("Eloy", "430"),
+         ("Rafael Gordillo", "428"),
+         ("José María Lumbreras", "423"),
+     ]},
+    {"titre": "Meilleurs buteurs de l'histoire en sélection nationale (joueurs retirés de la sélection)", "mesure": "buts en sélection",
+     "top": [
+         ("Ali Daei", "108"),
+         ("Sunil Chhetri", "95"),
+         ("Mokhtar Dahari", "89"),
+         ("Ferenc Puskás", "84"),
+         ("Hussein Saeed", "78"),
+         ("Pelé", "77"),
+         ("Sándor Kocsis", "75"),
+         ("Miroslav Klose", "71"),
+         ("Piyapong Pue-on", "70"),
+         ("Luis Suárez", "69"),
+         ("Gerd Müller", "68"),
+         ("Didier Drogba", "65"),
+         ("Jasem Al-Huwaidi", "63"),
+         ("Ronaldo (Brésil)", "62"),
+         ("Abdul Ghani Minhat", "61"),
+         ("David Villa", "59"),
+         ("Edinson Cavani", "58"),
+         ("Olivier Giroud", "57"),
+         ("Gabriel Batistuta", "56"),
+         ("Romário", "55"),
+         ("Wayne Rooney", "53"),
+         ("Jon Dahl Tomasson", "52"),
+     ]},
+]
+TOP5_POINTS = {0: 10, 2: 7, 3: 5, 4: 3, 5: 0}          # points selon le nombre d'erreurs (1 erreur seule est impossible dans un classement)
+TOP5_RANGS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
+
+
+def top5_points(nb_erreurs: int) -> int:
+    return TOP5_POINTS.get(nb_erreurs, 0)
+
+
+class Top5Manche:
+    def __init__(self, stat, fin, lanceur_id):
+        self.stat = stat
+        pool = stat["top"]
+        indices = sorted(random.sample(range(len(pool)), 5))       # 5 places quelconques du réservoir, ordre conservé
+        self.tirage = [pool[i] for i in indices]                   # [(nom, valeur)] du plus haut au plus bas
+        self.noms = [n for n, _ in self.tirage]                    # vrai ordre
+        self.ordre = self.noms[:]                       # ordre dans lequel les noms sont donnés (le même pour tout le monde)
+        random.shuffle(self.ordre)
+        self.fin = fin
+        self.lanceur_id = lanceur_id
+        self.ouvert = True
+        self.joueurs = {}                               # uid -> {nom: rang choisi}, rempli au fur et à mesure (choix définitifs)
+        self.evt = asyncio.Event()                      # le lanceur / un orga veut révéler tout de suite
+
+    def termine(self, uid) -> bool:
+        return len(self.joueurs.get(uid, {})) >= len(self.ordre)
+
+    def erreurs(self, uid) -> int:
+        choix = self.joueurs.get(uid, {})
+        return sum(1 for i, n in enumerate(self.noms) if choix.get(n) != i + 1)
+
+
+def top5_texte_perso(manche, uid) -> str:
+    choix = manche.joueurs.get(uid, {})
+    lignes = [f"5️⃣ **{manche.stat['titre']}**", f"📊 Stat : **{manche.stat['mesure']}**", ""]
+    deja = {r: n for n, r in choix.items()}
+    for r in range(1, 6):
+        lignes.append(f"{TOP5_RANGS[r - 1]} {deja.get(r, '…')}")
+    if len(choix) < len(manche.ordre):
+        suivant = manche.ordre[len(choix)]
+        lignes += ["", f"➡️ Joueur {len(choix) + 1}/5 : **{suivant}**", "À quelle place le mets-tu (n°1 = le plus haut sur la stat) ? **Ton choix est définitif.**"]
+    else:
+        lignes += ["", "✅ **Classement terminé !** Il est verrouillé : attends la révélation."]
+    return "\n".join(lignes)
+
+
+class Top5PlacerView(View):
+    """Vue privée d'un joueur : un nom à la fois, des boutons pour choisir sa place (définitif)."""
+    def __init__(self, manche, uid):
+        super().__init__(timeout=900)
+        self.manche, self.uid = manche, uid
+        self.construire()
+
+    def construire(self):
+        self.clear_items()
+        choix = self.manche.joueurs.setdefault(self.uid, {})
+        if len(choix) >= len(self.manche.ordre):
+            return
+        pris = set(choix.values())
+        for r in range(1, 6):
+            b = Button(label=f"n°{r}", emoji=TOP5_RANGS[r - 1], style=discord.ButtonStyle.primary, disabled=r in pris, row=0)
+            b.callback = self.fabrique(r)
+            self.add_item(b)
+
+    def fabrique(self, rang):
+        async def callback(interaction: discord.Interaction):
+            m, uid = self.manche, self.uid
+            if interaction.user.id != uid:
+                await interaction.response.send_message("⛔ Ce n'est pas ta feuille.", ephemeral=True)
+                return
+            if not m.ouvert:
+                await interaction.response.edit_message(content="⌛ Le temps est écoulé, la manche est terminée.", view=None)
+                return
+            choix = m.joueurs.setdefault(uid, {})
+            if len(choix) >= len(m.ordre) or rang in choix.values():
+                await interaction.response.edit_message(content=top5_texte_perso(m, uid), view=Top5PlacerView(m, uid))
+                return
+            choix[m.ordre[len(choix)]] = rang
+            if len(choix) == len(m.ordre) - 1:                      # il ne reste qu'une place pour le dernier nom : on la lui donne
+                restant = ({1, 2, 3, 4, 5} - set(choix.values())).pop()
+                choix[m.ordre[len(choix)]] = restant
+            await interaction.response.edit_message(content=top5_texte_perso(m, uid), view=Top5PlacerView(m, uid))
+        return callback
+
+
+class Top5JouerView(View):
+    """Message public de la manche : chacun clique pour ouvrir sa feuille privée."""
+    def __init__(self, manche):
+        super().__init__(timeout=None)
+        self.manche = manche
+
+    @discord.ui.button(label="Jouer cette manche", emoji="🎮", style=discord.ButtonStyle.success)
+    async def bouton_jouer(self, interaction: discord.Interaction, button):
+        m = self.manche
+        if not m.ouvert:
+            await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
+            return
+        uid = interaction.user.id
+        await interaction.response.send_message(top5_texte_perso(m, uid), view=Top5PlacerView(m, uid), ephemeral=True)
+
+    @discord.ui.button(label="Révéler maintenant", emoji="⏹️", style=discord.ButtonStyle.secondary)
+    async def bouton_reveler(self, interaction: discord.Interaction, button):
+        if interaction.user.id != self.manche.lanceur_id and not is_staff(interaction.user):
+            await interaction.response.send_message("⛔ Seul celui qui a lancé la partie (ou un orga) peut révéler avant la fin du temps.", ephemeral=True)
+            return
+        self.manche.evt.set()
+        await interaction.response.send_message("⏹️ Révélation demandée.", ephemeral=True)
+
+
+def top5_embed_resultat(manche, numero, total, gains):
+    stat = manche.stat
+    vrai = "\n".join(f"{TOP5_RANGS[i]} **{n}**" + (f" — {v} {stat['mesure']}" if v else "") for i, (n, v) in enumerate(manche.tirage))
+    lignes = [f"**Le vrai classement :**\n{vrai}\n"]
+    if not manche.joueurs:
+        lignes.append("⌛ Personne n'a joué cette manche.")
+    for uid in sorted(manche.joueurs, key=lambda u: -gains.get(u, 0)):
+        choix = manche.joueurs[uid]
+        if not manche.termine(uid):
+            lignes.append(f"▫️ <@{uid}> n'a pas fini son classement ({len(choix)}/5) → **0 pt**")
+            continue
+        par_rang = {r: n for n, r in choix.items()}
+        detail = " · ".join(f"{TOP5_RANGS[r - 1]}{'✅' if par_rang[r] == manche.noms[r - 1] else '❌'}" for r in range(1, 6))
+        lignes.append(f"▫️ <@{uid}> : **{manche.erreurs(uid)} erreur(s)** → **+{gains.get(uid, 0)} pts**\n> {detail}")
+        lignes.append("> " + " → ".join(f"{TOP5_RANGS[r - 1]} {par_rang[r]}" for r in range(1, 6)))
+    texte = "\n".join(lignes)
+    return discord.Embed(title=f"5️⃣ Résultat — manche {numero}/{total}", description=texte[:4000], color=discord.Color.green())
+
+
+@bot.tree.command(name="top5", description="5️⃣ Top 5 à l'aveugle (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(
+    manches="Nombre de manches (défaut : 3)",
+    temps="Secondes par manche (défaut : 120)"
+)
+async def slash_top5(
+    interaction: discord.Interaction,
+    manches: app_commands.Range[int, 1, 8] = 3,
+    temps: app_commands.Range[int, 30, 600] = 120
+):
+    # Commande réservée aux orgas : aux autres on ne dévoile rien.
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    if not await reserver_salon(interaction):
+        return
+    channel = interaction.channel
+    scores = {}
+    stats = random.sample(TOP5_STATS, min(manches, len(TOP5_STATS)))
+    try:
+        await interaction.response.send_message(
+            f"5️⃣ **TOP 5 À L'AVEUGLE** — {len(stats)} manche(s), {temps}s chacune.\n"
+            "Je donne une **stat** (ex. « les joueurs avec le plus de matchs à Liverpool »). Je te donne **5 joueurs** qui ne sont **pas forcément le top 5** de cette stat "
+            "(ils peuvent être pris n'importe où dans le classement). Tu les reçois **un nom après l'autre**, dans un ordre mélangé, "
+            "et tu dois les classer de **n°1 (le plus haut sur la stat) à n°5 (le plus bas)** **sans pouvoir revenir en arrière** : ton choix est **définitif** !\n"
+            "🎮 Clique sur **Jouer cette manche** : ta feuille s'ouvre **en privé** (tout le monde joue en même temps, dans le même ordre).\n"
+            "🏆 **Tout bon : 10 pts** · 2 erreurs : **7 pts** · 3 erreurs : **5 pts** · 4 erreurs : **3 pts** · 5 erreurs : **0 pt**. "
+            "Pas fini à temps = 0 pt. Le lanceur (ou un orga) peut révéler plus tôt avec le bouton ⏹️.")
+        for numero, stat in enumerate(stats, start=1):
+            manche = Top5Manche(stat, time.time() + temps, interaction.user.id)
+            vue = Top5JouerView(manche)
+            msg = await channel.send(embed=discord.Embed(
+                title=f"5️⃣ Manche {numero}/{len(stats)}",
+                description=(f"**{stat['titre']}**\n📊 Stat : **{stat['mesure']}**\n\n"
+                             f"Tu vas recevoir **5 joueurs, un par un** (pas forcément le top 5 de la stat !) : classe-les du **n°1** (le plus haut sur cette stat) au **n°5** (le plus bas).\n"
+                             f"⏳ **{temps} secondes**"),
+                color=discord.Color.blue()), view=vue)
+            try:
+                await asyncio.wait_for(manche.evt.wait(), timeout=temps)
+            except asyncio.TimeoutError:
+                pass
+            manche.ouvert = False
+            try:
+                await msg.edit(view=None)
+            except discord.HTTPException:
+                pass
+            gains = {}
+            for uid in manche.joueurs:
+                gains[uid] = top5_points(manche.erreurs(uid)) if manche.termine(uid) else 0
+                scores[uid] = scores.get(uid, 0) + gains[uid]
+            await channel.send(embed=top5_embed_resultat(manche, numero, len(stats), gains))
+            if numero < len(stats):
+                suivant = ChiffresSuivantView(interaction.user.id)
+                msg_suivant = await channel.send("➡️ Quand tout le monde a vu le classement, clique pour lancer la manche suivante.", view=suivant)
+                try:
+                    await asyncio.wait_for(suivant.event.wait(), timeout=300)
+                except asyncio.TimeoutError:
+                    try:
+                        await msg_suivant.edit(view=None)
+                    except discord.HTTPException:
+                        pass
+        await channel.send(embed=discord.Embed(title="🏆 Classement final — Top 5 à l'aveugle", description=format_scores(scores), color=discord.Color.gold()))
+    finally:
         parties_en_cours.discard(channel.id)
         parties_taches.pop(channel.id, None)
 
