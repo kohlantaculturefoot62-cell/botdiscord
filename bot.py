@@ -7376,11 +7376,11 @@ ORIENT_ARBRES = {
             ("Zlatan, Bale et Lewandowski n'étaient pas là", "14", "Coupe du monde 2014 : 14"),
             ("Un Asiatique n'a jamais été plus haut", "11", "Son : 11e au classement du Ballon d'Or"),
             ("Il y en a beaucoup entre clubs rivaux", "N", "La lettre N pour « Haine » (selon l'organisation)"),
-            ("De West Ham à Tottenham, c'est le prix à payer", "99", "Le prix du transfert de Matheus Fernandes : 99 M€"),
+            ("De West Ham à Tottenham, c'est le prix à payer", "99", "Le prix du transfert de Mateus (ou Matheus) Fernandes, de West Ham à Tottenham : 99 M€ (le joueur peut écrire Mateus, Matheus, Fernandes, West Ham, Tottenham, prix du transfert : tout ça = OUI)"),
             ("Le Real et le Barça ont réussi à en avoir 100 en une saison.", ".", "Le point (100 points en une saison)"),
             ("La grande sieste des Azzurri", "44", "44 ans entre leurs deux victoires en Coupe du monde (1938 → 1982)"),
             ("L'acte de naissance des tombeurs du Barça à Séville", "47", "Le Steaua Bucarest a été fondé en 1947"),
-            ("Le début d'un canari qui nous a quitté trop tôt", "E", "E comme Emiliano Sala"),
+            ("Le début d'un canari qui nous a quitté trop tôt", "E", "E comme Emiliano Sala (le joueur peut écrire Sala, Emiliano, canari, Nantes : tout ça = OUI)"),
         ]},
     "amerique": {
         "nom": "Arbre Amérique du Sud", "emoji": "🌎",
@@ -7848,6 +7848,7 @@ __ETAPE__"""
 ORI_ETAPE1 = """ÉTAPE 1 — MONUMENT. Les joueurs cherchent un monument à partir de 10 sous-indices numérotés.
 - AUTORISÉ : questions fermées qui portent sur l'UN des sous-indices numérotés (sa solution, sa nature chiffre/lettre/signe, sa valeur, son nombre de caractères, ce à quoi il fait référence…). Réponds avec la CLÉ DE CORRECTION ci-dessous, c'est la seule source (pas de recherche web).
 - INTERDIT : toute question portant directement sur le monument ou son emplacement (lieu, pays, continent, ville, style, nom, taille, coordonnées…) → refus "monument_direct". Question sans lien avec un sous-indice précis → refus "hors_sujet". Question non fermée → refus "pas_ferme".
+- RÈGLE ABSOLUE : à l'étape 1, la CLÉ fait foi, même si elle contredit ce que tu crois savoir du foot (transferts réels, dates, prix, clubs). N'utilise AUCUNE connaissance extérieure : tu ne vérifies pas si le fait est réel, tu compares seulement la question à la clé. Si la question reprend les mots de l'énoncé ou de l'explication du sous-indice (joueur, clubs, prix, lettre…), la réponse est OUI ; ajouter un détail déjà présent dans l'énoncé du sous-indice ne rend pas la question fausse. NON seulement si la question dit clairement autre chose que la clé (autre nombre, autre lettre, autre joueur, autre club, autre sous-indice). Un nombre, une lettre ou un signe cité doit être EXACTEMENT celui de la clé ; en revanche les noms propres tolèrent fautes, prénom/nom seul et variantes d'orthographe.
 - QUESTION DE RÉFÉRENCE : « Le sous-indice 6 fait-il référence à X ? », « s'agit-il du prix de transfert de X ? », « le 10 renvoie-t-il à Emiliano Sala ? » : compare X avec l'EXPLICATION de ce sous-indice dans la clé : oui si X correspond à ce que dit l'explication (tolère les fautes d'orthographe, prénoms/noms partiels et variantes : Mateus/Matheus, Sala/Emiliano Sala), non si X est autre chose. C'est autorisé (c'est une question sur le sous-indice).
 - Si le joueur ne désigne pas le numéro du sous-indice mais que la question n'a de sens que pour un seul sous-indice, tu peux répondre ; sinon "incertain"."""
 
