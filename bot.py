@@ -644,7 +644,7 @@ JEUX_REGLES = {
         "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut. Lancé par un orga."),
     "devine": ("🕵️ Devine le joueur (orgas)",
         "Je raconte la **carrière d'un joueur de foot de façon détournée**, en **4 indices** donnés **un par un**.\n"
-        "• Clique sur **🙋 Je participe**, puis sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
+        "• L'orga choisit les joueurs, puis chacun clique sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
         "• Tu as **15 s** par indice (réglable) ; si tout le monde a répondu ou passé, on passe tout de suite au suivant.\n"
         "• Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
         "• Le nom de famille ou un surnom connu suffit, les petites fautes sont tolérées."),
@@ -6653,8 +6653,9 @@ def top5_points(nb_erreurs: int) -> int:
 
 
 class Top5Manche:
-    def __init__(self, stat, fin, lanceur_id):
+    def __init__(self, stat, fin, lanceur_id, autorises=None):
         self.stat = stat
+        self.autorises = set(autorises) if autorises is not None else None   # joueurs choisis par le lanceur (None = tout le monde)
         pool = stat["top"]
         indices = sorted(random.sample(range(len(pool)), 5))       # 5 places quelconques du réservoir, ordre conservé
         self.tirage = [pool[i] for i in indices]                   # [(nom, valeur)] du plus haut au plus bas
@@ -6741,6 +6742,9 @@ class Top5JouerView(View):
             await interaction.response.send_message("⌛ Cette manche est terminée.", ephemeral=True)
             return
         uid = interaction.user.id
+        if m.autorises is not None and uid not in m.autorises:
+            await interaction.response.send_message("⛔ Tu n'as pas été choisi pour cette partie.", ephemeral=True)
+            return
         await interaction.response.send_message(top5_texte_perso(m, uid), view=Top5PlacerView(m, uid), ephemeral=True)
 
     @discord.ui.button(label="Révéler maintenant", emoji="⏹️", style=discord.ButtonStyle.secondary)
@@ -6756,10 +6760,10 @@ def top5_embed_resultat(manche, numero, total, gains):
     stat = manche.stat
     vrai = "\n".join(f"{TOP5_RANGS[i]} **{n}**" + (f" — {v} {stat['mesure']}" if v else "") for i, (n, v) in enumerate(manche.tirage))
     lignes = [f"**Le vrai classement :**\n{vrai}\n"]
-    if not manche.joueurs:
+    if not gains:
         lignes.append("⌛ Personne n'a joué cette manche.")
-    for uid in sorted(manche.joueurs, key=lambda u: -gains.get(u, 0)):
-        choix = manche.joueurs[uid]
+    for uid in sorted(gains, key=lambda u: -gains.get(u, 0)):
+        choix = manche.joueurs.get(uid, {})
         if not manche.termine(uid):
             lignes.append(f"▫️ <@{uid}> n'a pas fini son classement ({len(choix)}/5) → **0 pt**")
             continue
@@ -6775,11 +6779,13 @@ def top5_embed_resultat(manche, numero, total, gains):
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.describe(
+    role="Rôle dont les membres sont proposés d'un clic (optionnel)",
     manches="Nombre de manches (défaut : 3)",
     temps="Secondes par manche (défaut : 120)"
 )
 async def slash_top5(
     interaction: discord.Interaction,
+    role: discord.Role = None,
     manches: app_commands.Range[int, 1, 8] = 3,
     temps: app_commands.Range[int, 30, 600] = 120
 ):
@@ -6787,22 +6793,28 @@ async def slash_top5(
     if not is_staff(interaction.user):
         await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
         return
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     scores = {}
     stats = random.sample(TOP5_STATS, min(manches, len(TOP5_STATS)))
     try:
-        await interaction.response.send_message(
+        membres = await jeu_choisir_joueurs(interaction, "5️⃣ **Top 5 à l'aveugle**", [], role_membres, 1, 25)
+        if membres is None:
+            return
+        joueurs_ids = {m.id for m in membres}
+        await channel.send(
             f"5️⃣ **TOP 5 À L'AVEUGLE** — {len(stats)} manche(s), {temps}s chacune.\n"
             "Je donne une **stat** (ex. « les joueurs avec le plus de matchs à Liverpool »). Je te donne **5 joueurs** qui ne sont **pas forcément le top 5** de cette stat "
             "(ils peuvent être pris n'importe où dans le classement). Tu les reçois **un nom après l'autre**, dans un ordre mélangé, "
             "et tu dois les classer de **n°1 (le plus haut sur la stat) à n°5 (le plus bas)** **sans pouvoir revenir en arrière** : ton choix est **définitif** !\n"
             "🎮 Clique sur **Jouer cette manche** : ta feuille s'ouvre **en privé** (tout le monde joue en même temps, dans le même ordre).\n"
             "🏆 **Tout bon : 10 pts** · 2 erreurs : **7 pts** · 3 erreurs : **5 pts** · 4 erreurs : **3 pts** · 5 erreurs : **0 pt**. "
-            "Pas fini à temps = 0 pt. Le lanceur (ou un orga) peut révéler plus tôt avec le bouton ⏹️.")
+            "Pas fini à temps = 0 pt. Le lanceur (ou un orga) peut révéler plus tôt avec le bouton ⏹️.\n"
+            "👥 Joueurs : " + ", ".join(f"<@{u}>" for u in joueurs_ids))
         for numero, stat in enumerate(stats, start=1):
-            manche = Top5Manche(stat, time.time() + temps, interaction.user.id)
+            manche = Top5Manche(stat, time.time() + temps, interaction.user.id, joueurs_ids)
             vue = Top5JouerView(manche)
             msg = await channel.send(embed=discord.Embed(
                 title=f"5️⃣ Manche {numero}/{len(stats)}",
@@ -6820,7 +6832,7 @@ async def slash_top5(
             except discord.HTTPException:
                 pass
             gains = {}
-            for uid in manche.joueurs:
+            for uid in joueurs_ids:
                 gains[uid] = top5_points(manche.erreurs(uid)) if manche.termine(uid) else 0
                 scores[uid] = scores.get(uid, 0) + gains[uid]
             await channel.send(embed=top5_embed_resultat(manche, numero, len(stats), gains))
@@ -6849,213 +6861,213 @@ DEVINE_AMBIGUS = {"ronaldo", "sergio"}  # noms trop vagues : on demande de préc
 DEVINE_JOUEURS = [
     {"nom": "Thierry Henry", "alias": ["henry", "titi"],
      "indices": [
-         "Un garçon très doué se fait recruter par un vieux monsieur, puis envoyé ailleurs, où il ne sait pas quoi faire pendant des mois.",
-         "Le même vieux monsieur le rappelle et lui dit de changer de place. Dès lors, tout le monde l'adore.",
-         "Il devient le meilleur de l'histoire de sa boîte, puis la quitte pour tout gagner en une seule année.",
-         "Il finit sa carrière très loin de chez lui, et tout un pays lui en veut encore pour un geste du bras.",
+         "Un garçon quitte son premier club parce que son père s'est fâché avec les dirigeants. Son entraîneur le suit dans le suivant.",
+         "Il passe ensuite par le centre national des meilleurs jeunes du pays, avant qu'une principauté le prenne.",
+         "Il part pour le pays de la botte, y joue ailier et marque trois fois en seize matchs.",
+         "Son ancien chef le replace tout devant et il devient le meilleur de l'histoire de sa maison, avant la Catalogne.",
      ]},
     {"nom": "Andrea Pirlo", "alias": ["pirlo"],
      "indices": [
-         "Un monsieur calme ne court jamais, mais on lui donne le ballon dès qu'il y a un problème.",
-         "Son club l'envoie en prêt à droite à gauche. Un entraîneur lui dit de reculer d'un cran et il devient bien meilleur.",
-         "Son club le laisse partir gratuitement parce qu'il est trop vieux, et le rival en profite pendant des années.",
-         "Un jour, il tire un penalty d'une façon que personne n'ose faire, puis il finit sa carrière loin de chez lui.",
+         "Un garçon de Flero joue en première division deux jours après ses 16 ans, en entrant en jeu dans sa ville.",
+         "Un entraîneur roumain l'emmène dans le grand club bleu et noir de Milan. Il joue peu et on le prête en Calabre.",
+         "À 21 ans, il met deux buts en finale d'un tournoi pour moins de 21 ans, contre les Tchèques.",
+         "Son club rouge et noir le laisse partir libre à 32 ans. Les rayés du rival gagnent quatre fois de suite.",
      ]},
     {"nom": "Gareth Bale", "alias": ["bale"],
      "indices": [
-         "Un monsieur arrive dans un club et ne gagne aucun match pendant des mois et des mois. Personne ne comprend ce qu'il fait là.",
-         "On lui demande de changer de rôle, il devient très rapide, et on le paie plus cher que n'importe qui avant lui pour le faire déménager.",
-         "Il passe des années au même endroit et gagne plus de trophées que presque tout le monde, mais l'entraîneur finit par ne plus le faire jouer.",
-         "Il marque un jour un but acrobatique avec le dos tourné, puis il dit que son vrai sport préféré se joue avec un petit trou.",
+         "Un garçon de Cardiff manque de peu, à 15 ans, de ne pas obtenir sa bourse de formation dans un club de la côte sud.",
+         "Il joue son premier match pro à 16 ans et 275 jours. Un an plus tard, on le vend 7 millions, alors qu'un grand club de Manchester le voulait aussi.",
+         "À Londres, il ne gagne presque jamais avec son équipe. On le déplace ensuite à l'aile.",
+         "Un soir à Milan, il marque trois fois. Puis il devient le plus cher du monde.",
      ]},
     {"nom": "Olivier Giroud", "alias": ["giroud"],
      "indices": [
-         "Un monsieur doit prouver à chaque fois qu'il n'est pas le premier choix, et il le prouve à chaque fois sans que personne le remarque.",
-         "Il commence dans de petits clubs, devient champion avec un club qui n'avait jamais rien gagné, puis traverse la mer.",
-         "Il passe plusieurs années dans un club, puis va chez le rival de la même ville, avant de changer encore d'endroit.",
-         "Il bat un record de sa sélection qui appartenait à quelqu'un de bien plus célèbre que lui.",
+         "Un garçon né à Chambéry grandit dans un village de l'Isère. Ses deux grands-mères sont italiennes.",
+         "Il débute à 19 ans en deuxième division, en entrant contre Gueugnon. On le prête ensuite à Istres.",
+         "Il marque 14 buts en troisième division, puis finit meilleur buteur de la deuxième.",
+         "Deux ans plus tard, il est meilleur buteur de la première avec un club du Languedoc champion pour la première fois.",
      ]},
     {"nom": "Zlatan Ibrahimović", "alias": ["ibrahimovic", "ibra", "zlatan"],
      "indices": [
-         "Un monsieur très sûr de lui change de maison tous les deux ans, et à chaque fois il explique que c'est grâce à lui que ça marche.",
-         "Il commence dans son petit pays, puis il enchaîne les trophées partout où il va. Il a joué pour les deux équipes qui se détestent dans une même ville.",
-         "À un âge où les autres arrêtent, il se déchire le genou, mais il continue de jouer des années, très loin de chez lui.",
+         "Un garçon a un père bosniaque et une mère croate, mais joue pour un troisième pays. Son premier club s'appelle Balkan.",
+         "À 15 ans, il pense arrêter le football pour aller travailler sur les docks.",
+         "Son club de ville le vend 8,7 millions aux Pays-Bas. Il y marque le but décisif d'une finale de coupe nationale.",
          "On lui a fait une statue devant le stade de son tout premier club, et il l'a probablement trouvée trop petite.",
      ]},
     {"nom": "Ronaldinho", "alias": ["ronaldinho", "ronaldinho gaucho"],
      "indices": [
-         "Un monsieur sourit tout le temps sur le terrain et n'a pas l'air de s'entraîner beaucoup.",
-         "Il quitte son pays pour un club moyen, puis il va dans un grand club où même les supporters adverses se lèvent pour l'applaudir.",
-         "Il perd peu à peu sa place et part finir sa carrière dans des clubs de moins en moins connus, dans plusieurs pays.",
-         "Un jour, il envoie le ballon de très loin au-dessus d'un gardien qui n'a rien compris.",
+         "Un garçon voit son club offrir une maison à sa famille pour garder son grand frère, le footballeur de la famille.",
+         "Il part en litige de son club à 20 ans et reste des mois sans jouer, puis débarque à Paris.",
+         "Dans un grand club de Milan, il porte le numéro 80, l'année de sa naissance.",
+         "Les rivaux de la capitale l'applaudissent debout. Il finit dans des clubs de moins en moins connus.",
      ]},
     {"nom": "Karim Benzema", "alias": ["benzema", "karim"],
      "indices": [
-         "Un monsieur fait presque tout le travail à la place de son voisin pendant des années, sans que personne le remercie.",
-         "Il part très jeune de chez lui et reste très longtemps dans l'ombre d'un collègue plus médiatique.",
-         "Quand le collègue s'en va, il devient enfin le patron et reçoit la récompense individuelle ultime.",
-         "Il est écarté de l'équipe nationale pendant des années à cause d'une histoire de chantage, puis il finit sa carrière là où il y a beaucoup de sable.",
+         "Un garçon surnommé Coco met deux buts à l'académie de la grande ville voisine, à moins de dix ans.",
+         "Le président de son petit club refuse de le vendre, puis cède après avoir parlé à ses parents.",
+         "Il est ramasseur de balles pour l'équipe première. Chez les moins de 16 ans, il marque 32 buts en une saison.",
+         "Il fait le travail d'un Portugais pendant quatorze ans. Puis il est écarté des Bleus pour une histoire de chantage.",
      ]},
     {"nom": "Kevin De Bruyne", "alias": ["de bruyne", "debruyne", "kdb", "bruyne"],
      "indices": [
-         "Un monsieur est jugé pas assez bon par un entraîneur, et il prouve ensuite à tout le monde que cet entraîneur avait tort.",
-         "Il est prêté, puis revendu, puis il devient le meilleur de son poste dans un pays qui n'est pas le sien.",
-         "Il passe très longtemps à servir sur un plateau les buts de ses coéquipiers, jusqu'à ce qu'on lui dise qu'on n'a plus besoin de lui.",
-         "Il finit sa carrière là où on mange beaucoup de pizzas.",
+         "Un garçon commence à six ans dans un club de village près de Gand. À 14 ans, il part dans le Limbourg.",
+         "Un club londonien bleu le paie 8 millions, mais le prête aussitôt à son ancien club.",
+         "On le prête ensuite à Brême pour 450 000 euros. L'entraîneur portugais ne compte pas sur lui.",
+         "Il va chez les loups pour 22 millions, puis passe dix ans à Manchester. Il finit près du Vésuve.",
      ]},
     {"nom": "Neymar", "alias": ["neymar", "neymar jr"],
      "indices": [
-         "Un garçon est tellement fort que tout le monde le compare à son idole, mais on le critique tout le temps parce qu'il tombe beaucoup.",
-         "Il quitte son club d'enfance pour jouer avec son meilleur ami, puis il veut sortir de son ombre.",
-         "Il part pour un montant jamais vu avant, qui n'a toujours pas été battu, et il n'est jamais à 100 % à cause des blessures.",
-         "Il bat le record d'un très ancien roi de son pays, puis il retourne dans son club d'enfance après un détour chaud et sec.",
+         "À 14 ans, un garçon passe dix-neuf jours à Madrid et marque vingt-sept buts à l'entraînement. Sa famille refuse de rester.",
+         "À 15 ans, il gagne déjà 10 000 reais par mois, dans une maison à côté du stade de son club.",
+         "Il met son centième but pro le jour de ses 20 ans, et son équipe perd 2-1.",
+         "Il part en Catalogne pour jouer avec son meilleur ami, puis pour un montant qu'on n'a jamais battu.",
      ]},
     {"nom": "Kylian Mbappé", "alias": ["mbappe", "kylian"],
      "indices": [
-         "Un adolescent est déjà plus connu que son entraîneur.",
-         "Il est d'abord prêté, puis acheté pour un montant énorme.",
-         "Il reste longtemps dans le même club, il en devient le meilleur buteur, et pendant des années tout le monde dit qu'il va partir sans que ça arrive.",
-         "Il marque trois fois dans un match très important et perd quand même. Puis il finit par rejoindre le club dont il rêvait depuis tout petit.",
+         "Un garçon a un père entraîneur de son premier club et une mère joueuse de handball.",
+         "À 16 ans et 347 jours, il entre en jeu pour un 1-1 contre Caen, et bat un record de précocité.",
+         "Il passe de la réserve au groupe pro en trois semaines. Puis on le prête un an.",
+         "Il met trois buts en finale et perd quand même. Puis il rejoint le club dont il rêvait.",
      ]},
     {"nom": "Robert Lewandowski", "alias": ["lewandowski", "lewa", "lewy"],
      "indices": [
-         "Un garçon est renvoyé de son club formateur à cause de son physique, puis il revient plus fort que tout le monde.",
-         "Il devient champion dans un pays, puis dans un autre, sans jamais changer de rôle : marquer.",
-         "Il bat un record de buts qui tenait depuis une éternité.",
-         "Il quitte un club tout rouge pour un club bleu et rouge, alors qu'il n'avait presque plus rien à y prouver.",
+         "Un garçon joue d'abord comme joueur non déclaré dans un club de l'ouest de la Pologne. Puis il rejoint un petit club de Varsovie.",
+         "Il marque 8 buts en 4 matchs avec la réserve d'un club de banlieue.",
+         "Un club des Asturies le refuse. Une éruption de volcan fait ensuite capoter son transfert à Blackburn.",
+         "Il met cinq buts en neuf minutes en entrant en jeu. Puis son contrat catalan prévoit une clause de 500 millions.",
      ]},
     {"nom": "Luka Modrić", "alias": ["modric"],
      "indices": [
-         "Un petit gabarit est prêté deux fois à des petits clubs avant d'être jugé assez bon pour son club.",
-         "Il part à l'étranger, où il galère pendant un an, puis il devient indispensable.",
-         "À un âge avancé, il reçoit la récompense individuelle suprême, alors qu'elle était réservée à deux autres depuis très longtemps.",
-         "Il perd une finale avec son pays, mais on lui donne quand même un trophée personnel à la fin.",
+         "Un petit garçon a des protège-tibias en bois, fabriqués par son premier entraîneur, car sa famille n'a pas d'argent.",
+         "À 10 ans, il passe quinze jours dans un grand club de la côte dalmate qui le trouve trop frêle.",
+         "Prêté en Bosnie, il marque 8 buts en 22 matchs. Puis on le prête encore près de Zagreb.",
+         "Il part à Londres chez le coq en 2008, galère un an, puis devient indispensable.",
      ]},
     {"nom": "Lionel Messi", "alias": ["messi", "leo messi", "lionel", "la pulga"],
      "indices": [
-         "Un tout petit garçon doit se faire piquer régulièrement pour grandir, et il finit par être énorme dans son domaine.",
-         "Il signe son premier contrat sur un bout de papier, puis reste très longtemps dans la même boîte avant de s'en faire virer pour un problème de comptabilité.",
-         "Il change de pays, ne gagne presque rien d'important, puis part se mettre au soleil.",
-         "Il gagne enfin le seul trophée qui lui manquait, et tout un pays pleure de joie.",
+         "Un garçon fait partie d'une génération de jeunes si forte qu'on l'appelle la Machine de 87.",
+         "À 15 ans, un club londonien rouge lui fait une offre, mais il reste en Catalogne.",
+         "À 16 ans, il joue son premier match avec l'équipe première, un amical contre Porto.",
+         "Dans une finale, il marque deux fois en dix minutes avec un masque sur le visage.",
      ]},
     {"nom": "Cristiano Ronaldo", "alias": ["cristiano ronaldo", "cristiano", "cr7", "c ronaldo"],
      "indices": [
-         "Un gamin d'une île sait déjà qu'il sera le meilleur du monde, et il passe sa vie à compter ses abdos.",
-         "Il part très jeune de chez lui, un vieil entraîneur lui fait confiance, et il gagne rapidement une grosse récompense individuelle.",
-         "Il change de pays plusieurs fois, retourne même au premier endroit où on l'a aimé, et gagne partout où il passe.",
-         "Il finit sa carrière loin de l'Europe, et il crie toujours le même mot après chaque but.",
+         "Un garçon porte le prénom d'un président américain que son père admirait.",
+         "À 12 ans, un essai de trois jours suffit : un grand club lisboète le signe pour 1 500 livres.",
+         "Il se fait renvoyer de l'école après avoir lancé une chaise sur un professeur, puis se fait opérer du cœur au laser.",
+         "Chez les Anglais, il demande le numéro 28 mais on lui donne le 7.",
      ]},
     {"nom": "Zinédine Zidane", "alias": ["zidane", "zizou", "zinedine"],
      "indices": [
-         "Un monsieur qui commence à perdre ses cheveux danse avec un ballon sans jamais courir vite.",
-         "Il grandit dans le sud, change de ville plusieurs fois, jusqu'à ce qu'un très gros club le prenne pour un montant jamais vu avant.",
-         "Il marque une volée magnifique lors d'un match très important, puis devient entraîneur et gagne tout trois fois de suite.",
-         "Il termine sa carrière par un geste de la tête qu'on lui reproche encore.",
+         "Un entraîneur persuade le directeur d'un petit club de la banlieue de Marseille de recruter un garçon.",
+         "Son premier but pro, contre Nantes, lui vaut une voiture offerte par son président.",
+         "En 1996, un club du nord-est de l'Angleterre refuse de le prendre pour 1,2 million.",
+         "Il marque deux fois pour sa première sélection. Plus tard, un coup de tête met fin à sa carrière.",
      ]},
     {"nom": "Antoine Griezmann", "alias": ["griezmann", "grizou", "antoine"],
      "indices": [
-         "Un petit garçon est refusé partout parce qu'il est trop petit, et il part loin de chez lui pour avoir sa chance.",
-         "Il passe d'un petit club à un plus gros, puis part pour un club encore plus gros où ça se passe mal, avant de revenir à son ancien club.",
-         "Il annonce son choix dans un documentaire télévisé qui énerve beaucoup de monde.",
-         "Il fait une danse de jeu vidéo pour fêter ses buts avec son pays.",
+         "Un petit garçon a un grand-père maternel footballeur au Portugal et des ancêtres paternels de Münster.",
+         "Il est refusé par Lyon, Metz et Auxerre à cause de sa taille.",
+         "Un recruteur le repère lors d'un tournoi organisé par un club parisien et l'héberge chez lui, au Pays basque.",
+         "Il frappe la barre sur un penalty en finale perdue aux tirs au but. Plus tard, il annonce son choix dans un documentaire.",
      ]},
     {"nom": "Paul Pogba", "alias": ["pogba", "paul"],
      "indices": [
-         "Un jeune garçon se dispute avec son club formateur et part gratuitement, puis devient excellent ailleurs.",
-         "Il revient à la maison pour un montant record, mais ne retrouve jamais son meilleur niveau.",
-         "Il repart gratuitement, retourne dans le club où il était excellent, mais enchaîne les blessures et les suspensions.",
-         "Il fait des danses bizarres avec ses mains et lève un trophée avec son pays.",
+         "Un garçon passe par Roissy-en-Brie, puis Torcy, puis Le Havre.",
+         "À 16 ans, son club accuse le club anglais et sa famille de l'avoir débauché, et demande une enquête.",
+         "Il ne joue que trois matchs de championnat à Manchester avant de partir libre en Italie.",
+         "Il revient pour un montant record, gagne une coupe d'Europe, mais enchaîne les blessures.",
      ]},
     {"nom": "N'Golo Kanté", "alias": ["kante", "ngolo", "ngolo kante"],
      "indices": [
-         "Un monsieur très discret court partout sur le terrain, sourit tout le temps, et personne n'a jamais vraiment entendu le son de sa voix.",
-         "Il aide un petit club à gagner ce que personne ne pensait possible, puis un gros club le prend.",
-         "Il gagne beaucoup de trophées, puis quitte l'Europe pour aller gagner plus d'argent.",
-         "Un proverbe dit que la planète est recouverte d'eau à 70 % et que le reste, c'est lui.",
+         "Un garçon joue dans un club de banlieue qui évolue alors en neuvième division.",
+         "Le président de ce club lui obtient un essai dans le nord, parce que son propre fils y joue.",
+         "Rennes, Lorient et Sochaux le refusent à cause de sa taille. Un grand entraîneur alsacien passe aussi son tour.",
+         "Il gagne le championnat d'Angleterre avec deux clubs différents, puis quitte l'Europe pour de l'argent.",
      ]},
     {"nom": "Mohamed Salah", "alias": ["salah", "mo salah"],
      "indices": [
-         "Un garçon fait plusieurs heures de route chaque jour pour pouvoir jouer au football.",
-         "Il est jugé pas assez bon par un gros club, est prêté à plusieurs endroits, puis est racheté par un autre gros club.",
-         "Il bat le record de buts en une saison dans un championnat très difficile.",
-         "Dans son pays, on l'appelle comme un roi des temps anciens.",
+         "Un garçon a pour idoles d'enfance un chauve français et un Portugais, et joue dans un club du Caire.",
+         "Il débute à 17 ans, puis joue en sélection un 2-1 perdu contre la Sierra Leone.",
+         "Il marque contre un club londonien avec Bâle, puis ce club l'achète 11 millions et ne le fait presque pas jouer.",
+         "À Florence, il choisit le numéro 74 pour honorer les disparus d'un drame dans un stade de son pays.",
      ]},
     {"nom": "Sergio Ramos", "alias": ["ramos"],
      "indices": [
-         "Un monsieur très agressif marque souvent de la tête et passe son temps à se faire exclure.",
-         "Il quitte son premier club très jeune pour un plus gros, et y reste des années et des années.",
-         "Il marque de la tête dans les dernières minutes d'un match où son équipe perd presque, et sauve tout.",
-         "Il quitte son club de toujours pour aller dans la ville des lumières.",
+         "Un petit garçon commence à six ans dans le club de sa ville, poussé par son grand frère.",
+         "Il débute en première division à 17 ans, le 1er février 2004, contre La Corogne.",
+         "Le dernier jour du marché, la capitale paie sa clause de 27 millions.",
+         "Il bat le record d'expulsions de son championnat, puis part pour la ville des lumières.",
      ]},
     {"nom": "Wayne Rooney", "alias": ["rooney", "wayne"],
      "indices": [
-         "Un garçon marque à 16 ans un but magnifique qui arrête une très longue série de victoires d'un autre club.",
-         "Il part pour un gros club où il reste longtemps et gagne tout ce qu'il y a à gagner.",
-         "Il devient le meilleur buteur de l'histoire de son club.",
-         "Il revient dans son tout premier club avant de partir finir loin de chez lui.",
+         "À 9 ans, un garçon marque 99 buts en une saison dans un club de garçons de son quartier.",
+         "On lui propose un essai chez le voisin rouge de sa ville, mais il ne vient jamais.",
+         "Après un but en jeunes, il montre un T-shirt « une fois bleu, toujours bleu ».",
+         "À 16 ans et 360 jours, il devient le plus jeune buteur de son championnat. Puis il part pour 27 millions.",
      ]},
     {"nom": "Steven Gerrard", "alias": ["gerrard", "stevie g"],
      "indices": [
-         "Un monsieur passe toute sa vie dans le même club en rêvant d'un titre précis qu'il ne gagne jamais.",
-         "Il mène son équipe à une remontée improbable après avoir été mené largement à la mi-temps d'un match très important.",
-         "Il rate pourtant le titre de ses rêves à cause d'une glissade.",
-         "Il termine sa carrière loin de chez lui, puis devient entraîneur dans le pays du whisky.",
+         "À 14 ans, un garçon passe un essai au grand rival rouge de Manchester.",
+         "Il débute en 1998 avec le numéro 28, en remplaçant un Norvégien dans la dernière minute.",
+         "Il devient capitaine en 2003 à la place de Sami Hyypiä, puis prend le numéro 8 en 2004.",
+         "Il glisse, et rate le titre de ses rêves.",
      ]},
     {"nom": "Ronaldo Nazário", "alias": ["ronaldo nazario", "nazario", "r9", "le phenomene", "ronaldo luis nazario"],
      "indices": [
-         "Un jeune garçon est tellement rapide et puissant qu'on dit qu'il n'est pas humain.",
-         "Il traverse l'océan, puis l'Europe, change de club presque chaque année au début et inscrit des buts à la pelle.",
-         "Il se blesse gravement aux genoux plusieurs fois, et tout le monde pense qu'il ne reviendra jamais.",
-         "Il revient et gagne un grand tournoi avec son pays, avec une coupe de cheveux très étrange.",
+         "Un garçon a peur du noir et dort dans la chambre de ses parents. À 12 ans, il joue au futsal.",
+         "Un ancien champion du monde l'aide, à 16 ans, à rejoindre un grand club de Belo Horizonte.",
+         "Il marque 12 buts en 14 matchs pour son premier club pro, puis 42 en 46 matchs aux Pays-Bas.",
+         "Il ne reste qu'un an en Catalogne, avec 34 buts en championnat.",
      ]},
     {"nom": "Andrés Iniesta", "alias": ["iniesta"],
      "indices": [
-         "Un petit garçon pleure en quittant sa famille pour aller dans un centre de formation, puis devient un maître à jouer silencieux.",
-         "Il passe presque toute sa carrière au même endroit avec ses amis d'enfance, et ils gagnent tout ensemble.",
-         "Il marque un but à la fin d'un match très important qui rend tout un pays heureux pour la première fois.",
-         "Il finit sa carrière à l'autre bout du monde, dans un pays qu'on n'imaginait pas pour un joueur de ce niveau.",
+         "À 8 ans, un garçon rejoint le club de la grande ville de sa province et brille dans le tournoi de Brunete.",
+         "Un entraîneur de jeunes catalan, ami de ses parents, le convainc de partir à 12 ans.",
+         "Il devient plus tard actionnaire du club de ses débuts et lui prête 400 000 livres.",
+         "Il dédie un but à un ami décédé, puis finit sa carrière au Japon.",
      ]},
     {"nom": "Sergio Agüero", "alias": ["aguero", "kun aguero", "kun"],
      "indices": [
-         "Un adolescent joue en première division à 15 ans, plus jeune que presque tout le monde avant lui.",
-         "Il devient le meilleur de ses collègues, puis change de pays pour un autre grand club.",
-         "Il marque à la dernière seconde du dernier match, et son club gagne enfin après une très longue attente.",
-         "Il arrête sa carrière brutalement à cause d'un problème au cœur, puis devient une star de la diffusion en direct sur internet.",
+         "Un garçon du quartier de Villa Itatí, surnommé d'après un dessin animé, rejoint un grand club à 9 ans.",
+         "Un ancien défenseur champion du monde 1986 le fait entrer en première division à 15 ans et 35 jours.",
+         "Un entraîneur le laisse sur la touche pendant sept mois, puis revient.",
+         "Il part pour Madrid pour 23 millions, devient champion olympique, puis gendre de Maradona.",
      ]},
     {"nom": "Luis Suárez", "alias": ["suarez", "luis suarez"],
      "indices": [
-         "Un monsieur est très bon pour marquer, mais encore meilleur pour avoir des problèmes avec les règles.",
-         "Il mord un adversaire plusieurs fois, dans plusieurs clubs.",
-         "Il gagne tout avec un club où il retrouve son ami et un très petit génie, puis se fait virer par un coup de téléphone.",
-         "Il termine sa carrière en jouant au soleil avec son meilleur ami.",
+         "Un garçon vit son enfance dans le quartier de Cerro, avec six frères, avant de déménager à Montevideo.",
+         "À 16 ans, il met un coup de tête à un arbitre.",
+         "Des recruteurs néerlandais, venus pour un autre joueur, le voient marquer un penalty et un but extraordinaire. Ils paient 800 000 euros.",
+         "Son club refuse une offre d'Ajax de 3,5 millions, et il saisit un tribunal arbitral de la fédération.",
      ]},
     {"nom": "Eden Hazard", "alias": ["hazard", "eden"],
      "indices": [
-         "Un garçon est tellement fort que tout le monde dit qu'il peut devenir le meilleur du monde, mais il s'entraîne peu et prend du poids pendant les vacances.",
-         "Il part d'un petit pays vers un autre, gagne beaucoup avec un club bleu, puis part pour le club de ses rêves.",
-         "Une fois dans le club de ses rêves, il se blesse tout le temps et n'est plus jamais le même.",
-         "Il arrête sa carrière bien plus tôt que prévu, en disant qu'il a tout donné.",
+         "Un garçon a un père défenseur en deuxième division belge, une mère attaquante, et trois frères footballeurs.",
+         "À 10 ans, son club ne peut réclamer aucune indemnité quand il part pour un club à dix kilomètres.",
+         "Il débute à 16 ans, à la 78e minute, contre Nancy.",
+         "Il est élu deux fois de suite meilleur joueur de première division française, puis part à Londres.",
      ]},
     {"nom": "Manuel Neuer", "alias": ["neuer"],
      "indices": [
-         "Un monsieur joue avec ses pieds comme un attaquant et laisse tout le monde bouche bée alors qu'on lui demande juste de garder les cages.",
-         "Il passe de son club d'enfance au plus grand club de son pays, ce qui énerve tous les fans de son club d'origine.",
-         "Il gagne tout avec ce club, plusieurs fois, et avec son pays.",
-         "Il sort tellement loin de ses cages qu'on dit qu'il joue en défense.",
+         "Un garçon joue au tennis en club jusqu'à 14 ans et admire un champion de Wimbledon.",
+         "Son héros est le gardien de son club. Il l'observe à l'échauffement en faisant ses devoirs.",
+         "Il débute à 20 ans pour remplacer le titulaire blessé, et ne prend pas de but.",
+         "Il part pour le rival du sud pour environ 22 millions, et ses anciens fans l'insultent.",
      ]},
     {"nom": "Didier Drogba", "alias": ["drogba"],
      "indices": [
-         "Un monsieur ne devient professionnel qu'à presque 23 ans, et pourtant il devient une légende.",
-         "Il devient connu dans un club du sud d'un pays, puis part dans un autre pays pour une somme énorme.",
-         "Il marque de la tête en toute fin de match, puis réussit le dernier penalty de la séance qui donne la plus grosse récompense à son club.",
-         "Il utilise un micro à la télévision pour demander à tout son pays d'arrêter les combats.",
+         "Un garçon change de petit club presque tous les deux ans dans le nord de la France : Tourcoing, Abbeville, Vannes.",
+         "Il étudie la comptabilité à l'université du Mans. Son premier entraîneur dit qu'il lui a fallu quatre ans.",
+         "Un club breton le paie 80 000 livres en janvier 2002. Marseille le paie ensuite 3,3 millions.",
+         "Un club londonien bleu l'achète 24 millions. Plus tard, il prend un micro à la télévision pour demander la paix.",
      ]},
     {"nom": "Ángel Di María", "alias": ["di maria", "dimaria", "fideo"],
      "indices": [
-         "Un monsieur est souvent sous-estimé, mais il fait toujours quelque chose quand il y a un gros match.",
-         "Il part en Europe, change de club plusieurs fois et gagne beaucoup partout, malgré un passage raté dans un club anglais.",
-         "Il marque dans plusieurs finales avec son pays, qui n'avait rien gagné pendant des décennies.",
-         "Il revient à la fin de sa carrière dans le club de ses débuts, dans la ville où il est né.",
+         "Un médecin conseille le sport à un enfant hyperactif de 4 ans. Son club de quartier est « vendu » contre des ballons.",
+         "Chaque jour, il fait neuf kilomètres à vélo pour s'entraîner.",
+         "Un club de Lisbonne l'achète pour remplacer un capitaine parti à Madrid.",
+         "Il marque d'un lob l'unique but d'une finale olympique, puis revient finir dans son club de débuts.",
      ]},
 ]
 
@@ -7163,27 +7175,6 @@ class DevineView(View):
         self.manche.verifier_fin()
 
 
-class DevineLobbyView(View):
-    def __init__(self, lanceur_id: int):
-        super().__init__(timeout=None)
-        self.lanceur_id = lanceur_id
-        self.joueurs = {lanceur_id}
-        self.evt = asyncio.Event()
-
-    @discord.ui.button(label="Je participe", emoji="🙋", style=discord.ButtonStyle.success)
-    async def bouton_join(self, interaction: discord.Interaction, button):
-        self.joueurs.add(interaction.user.id)
-        await interaction.response.send_message("🙋 Tu es dans la partie !", ephemeral=True)
-
-    @discord.ui.button(label="Lancer maintenant", emoji="▶️", style=discord.ButtonStyle.primary)
-    async def bouton_go(self, interaction: discord.Interaction, button):
-        if interaction.user.id != self.lanceur_id and not is_staff(interaction.user):
-            await interaction.response.send_message("⛔ Seul le lanceur (ou un orga) peut lancer.", ephemeral=True)
-            return
-        self.evt.set()
-        await interaction.response.send_message("▶️ C'est parti !", ephemeral=True)
-
-
 def devine_texte_indices(joueur: dict, nb: int) -> str:
     return "\n\n".join(f"**Indice {i + 1}** *(vaut {DEVINE_POINTS[i]} pt{'s' if DEVINE_POINTS[i] > 1 else ''})* — {joueur['indices'][i]}" for i in range(nb))
 
@@ -7192,11 +7183,13 @@ def devine_texte_indices(joueur: dict, nb: int) -> str:
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.describe(
+    role="Rôle dont les membres sont proposés d'un clic (optionnel)",
     manches="Nombre de joueurs à deviner (défaut : 3)",
     temps="Secondes par indice (défaut : 15)"
 )
 async def slash_devine(
     interaction: discord.Interaction,
+    role: discord.Role = None,
     manches: app_commands.Range[int, 1, 10] = 3,
     temps: app_commands.Range[int, 10, 90] = 15
 ):
@@ -7204,32 +7197,23 @@ async def slash_devine(
     if not is_staff(interaction.user):
         await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
         return
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     scores = {}
     try:
-        lobby = DevineLobbyView(interaction.user.id)
-        await interaction.response.send_message(
+        membres = await jeu_choisir_joueurs(interaction, "🕵️ **Devine le joueur**", [], role_membres, 1, 25)
+        if membres is None:
+            return
+        joueurs = {m.id for m in membres}
+        await channel.send(
             "🕵️ **DEVINE LE JOUEUR** — on raconte la carrière d'un joueur de foot **de façon détournée**.\n"
             f"• Je donne **4 indices, un par un** ({temps}s pour répondre à chacun). Clique sur **✍️ Répondre** (ta réponse reste privée) ou **⏭️ Passer**.\n"
             "• 🔒 **Une fois validée, ta réponse est définitive.** Si tout le monde a répondu ou passé, on passe tout de suite à l'indice suivant.\n"
             "• 🏆 Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
             f"• {manches} joueur(s) à trouver.\n\n"
-            "🙋 Clique sur **Je participe** (30 s). Le lanceur peut lancer plus tôt avec ▶️.", view=lobby)
-        msg_lobby = await interaction.original_response()
-        try:
-            await asyncio.wait_for(lobby.evt.wait(), timeout=30)
-        except asyncio.TimeoutError:
-            pass
-        try:
-            await msg_lobby.edit(view=None)
-        except discord.HTTPException:
-            pass
-        joueurs = set(lobby.joueurs)
-        if len(joueurs) < 1:
-            return
-        await channel.send("🕵️ Partie lancée avec : " + ", ".join(f"<@{u}>" for u in joueurs))
+            "👥 Joueurs : " + ", ".join(f"<@{u}>" for u in joueurs))
         choisis = random.sample(DEVINE_JOUEURS, min(manches, len(DEVINE_JOUEURS)))
         for numero, joueur in enumerate(choisis, start=1):
             m = DevineManche(joueur, joueurs)
