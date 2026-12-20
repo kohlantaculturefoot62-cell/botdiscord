@@ -7922,11 +7922,11 @@ def ori_embed_panneau(s):
     a = ORIENT_ARBRES[s["arbre"]]
     mode = "⚡ Accéléré (illimité)" if s["mode"] == "accelere" else "⏱️ Normal (créneaux de 30 min)"
     e = discord.Embed(title=f"{a['emoji']} Orientation — {a['nom']}",
-                      description=("Équipe : " + ", ".join(f"<@{u}>" for u in s["membres"]) +
+                      description=(f"Joueur : <@{s['membres'][0]}>" +
                                    f"\nMode : **{mode}**\nÉtape en cours : **{s['etape']}/3 — {ORI_ETAPES[s['etape']]}**\n\n"
                                    "❓ **Question** (fermée : réponse oui/non) · 🎯 **Proposition** · 🧩 **Indices** (étape 1) · "
                                    "📜 **Mon indice** · 📊 **Statut** · 🗒️ **Historique**\n"
-                                   "*Toutes les réponses te sont envoyées en privé.*"),
+                                   "*Tout est visible dans ce salon (les orgas peuvent suivre).*"),
                       color=discord.Color.teal())
     e.set_footer(text=ori_pied(s))
     return e
@@ -7981,13 +7981,13 @@ async def ori_valider_etape(interaction, s, genre):
     duree = ori_duree(now - s["debut"])
     mentions = " ".join(f"<@{u}>" for u in s["membres"])
     if s["etape"] == 4:
-        await interaction.followup.send(f"🎉 **Oui, c'est lui !** Le joueur est trouvé : votre épreuve d'orientation est terminée en **{duree}**. Bravo !", ephemeral=True)
+        await interaction.followup.send(f"🎉 **Oui, c'est lui !** Le joueur est trouvé : ton épreuve d'orientation est terminée en **{duree}**. Bravo !", ephemeral=False)
         if canal:
-            await canal.send(f"🏁 {mentions} ont terminé l'**orientation** ({ORIENT_ARBRES[s['arbre']]['nom']}) en **{duree}** — **qualifiés pour la finale** !")
+            await canal.send(f"🏁 {mentions} a terminé l'**orientation** ({ORIENT_ARBRES[s['arbre']]['nom']}) en **{duree}** — **qualifié pour la finale** !")
         await ori_log_admin(f"🏁 Orientation terminée — {ORIENT_ARBRES[s['arbre']]['nom']} — {', '.join(f'<@{u}>' for u in s['membres'])} — {duree} "
                             f"({nb_q} question(s), {nb_p} proposition(s), mode {s['mode']}).")
     else:
-        await interaction.followup.send(f"✅ **Oui, c'est ça !** Le {nom} est trouvé.\n\n" + ori_texte_indice(s).split("\n\n")[-1], ephemeral=True)
+        await interaction.followup.send(f"✅ **Oui, c'est ça !** Le {nom} est trouvé.\n\n" + ori_texte_indice(s).split("\n\n")[-1], ephemeral=False)
         if canal:
             await canal.send(f"🧭 {mentions} : étape **{ancienne}** franchie ! Utilisez **📜 Mon indice** sur votre panneau pour la suite.")
         await ori_log_admin(f"🧭 Orientation — {', '.join(f'<@{u}>' for u in s['membres'])} ({ORIENT_ARBRES[s['arbre']]['nom']}) : "
@@ -8005,31 +8005,31 @@ class OriQuestionModal(discord.ui.Modal, title="Poser une question"):
         if not s:
             return
         q = str(self.question.value).strip()
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(ephemeral=False, thinking=True)
         async with ori_verrou(s):
             creneau = ori_creneau(s)
             ok, err = ori_reserver(s, "q")
         if not ok:
-            await interaction.followup.send(err, ephemeral=True)
+            await interaction.followup.send(err, ephemeral=False)
             return
         try:
             statut, val = await ori_repondre(s, q)
         except Exception as e:
             ori_rembourser(s, "q", creneau)
             await ori_log_admin(f"⚠️ Orientation : erreur API pendant une question de <@{interaction.user.id}> : {e}")
-            await interaction.followup.send("⚠️ Problème technique pendant la vérification de ta réponse. **Ta question n'est pas décomptée** : réessaie dans un instant.", ephemeral=True)
+            await interaction.followup.send(f"⚠️ Problème technique pendant la vérification de ta réponse. **Ta question n'est pas décomptée** : réessaie dans un instant.\n`{str(e)[:300]}`", ephemeral=False)
             return
         if statut == "ok":
             ori_journaliser(s, "question", q, val)
-            await interaction.followup.send(f"❓ *{q}*\n\n➡️ **{'OUI ✅' if val == 'oui' else 'NON ❌'}**\n\n_{ori_pied(s)}_", ephemeral=True)
+            await interaction.followup.send(f"❓ *{q}*\n\n➡️ **{'OUI ✅' if val == 'oui' else 'NON ❌'}**\n\n_{ori_pied(s)}_", ephemeral=False)
             await ori_remonter_panneau(s)
             return
         ori_rembourser(s, "q", creneau)
         if statut == "refus":
-            await interaction.followup.send(f"🚫 {ORI_REFUS.get(val, ORI_REFUS['hors_sujet'])}\n**Ta question n'est pas décomptée.**", ephemeral=True)
+            await interaction.followup.send(f"🚫 {ORI_REFUS.get(val, ORI_REFUS['hors_sujet'])}\n**Ta question n'est pas décomptée.**", ephemeral=False)
         else:
             await interaction.followup.send("🤔 Je ne peux pas répondre à cette question avec une **certitude totale** (formulation trop floue ou information introuvable). "
-                                            "Reformule-la autrement : **elle n'est pas décomptée**.", ephemeral=True)
+                                            "Reformule-la autrement : **elle n'est pas décomptée**.", ephemeral=False)
         await ori_remonter_panneau(s)
 
 
@@ -8050,22 +8050,22 @@ class OriPropModal(discord.ui.Modal):
             return
         genre = {1: "monument", 2: "stade", 3: "joueur"}[self.etape]
         texte = str(self.nom.value).strip()
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(ephemeral=False, thinking=True)
         async with ori_verrou(s):
             ok, err = ori_reserver(s, "p")
         if not ok:
-            await interaction.followup.send(err, ephemeral=True)
+            await interaction.followup.send(err, ephemeral=False)
             return
         bon = await ori_nom_correct(s, genre, texte)
         async with ori_verrou(s):
-            if s["etape"] != self.etape:                       # un coéquipier a trouvé pendant ce temps
-                await interaction.followup.send("Un coéquipier vient de valider cette étape.", ephemeral=True)
+            if s["etape"] != self.etape:                       # validée entre-temps (double clic)
+                await interaction.followup.send("Cette étape vient déjà d'être validée.", ephemeral=False)
                 return
             ori_journaliser(s, genre, texte, "oui" if bon else "non")
             if bon:
                 await ori_valider_etape(interaction, s, genre)
                 return
-        await interaction.followup.send(f"🎯 *{texte}*\n\n➡️ **NON ❌**\n\n_{ori_pied(s)}_", ephemeral=True)
+        await interaction.followup.send(f"🎯 *{texte}*\n\n➡️ **NON ❌**\n\n_{ori_pied(s)}_", ephemeral=False)
         await ori_remonter_panneau(s)
 
 
@@ -8080,18 +8080,18 @@ class OriIndicesModal(discord.ui.Modal, title="Proposer les sous-indices"):
         if s["etape"] != 1:
             await interaction.response.send_message("Cette proposition ne sert qu'à l'étape 1 (monument).", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=False)
         proposees, justes = ori_compter_indices(s, str(self.reponses.value))
         if proposees == 0:
-            await interaction.followup.send("Aucune réponse lisible. Écris-les ainsi, une par ligne :\n`1- ...`\n`2- ...`\n(non décompté)", ephemeral=True)
+            await interaction.followup.send("Aucune réponse lisible. Écris-les ainsi, une par ligne :\n`1- ...`\n`2- ...`\n(non décompté)", ephemeral=False)
             return
         async with ori_verrou(s):
             ok, err = ori_reserver(s, "p")
         if not ok:
-            await interaction.followup.send(err, ephemeral=True)
+            await interaction.followup.send(err, ephemeral=False)
             return
         ori_journaliser(s, "indices", str(self.reponses.value).replace("\n", " | "), f"{justes}/{proposees}")
-        await interaction.followup.send(f"🧩 Sur les **{proposees}** réponse(s) proposée(s), **{justes}** sont exactement juste(s).\n\n_{ori_pied(s)}_", ephemeral=True)
+        await interaction.followup.send(f"🧩 Sur les **{proposees}** réponse(s) proposée(s), **{justes}** sont exactement juste(s).\n\n_{ori_pied(s)}_", ephemeral=False)
         await ori_remonter_panneau(s)
 
 
@@ -8126,7 +8126,7 @@ class OriPanelView(View):
         if not s:
             await interaction.response.send_message("🧭 Tu n'as pas d'épreuve en cours. Lance `/orientation`.", ephemeral=True)
             return
-        await interaction.response.send_message(ori_texte_indice(s)[:1990], ephemeral=True)
+        await interaction.response.send_message(ori_texte_indice(s)[:1990], ephemeral=False)
         await ori_remonter_panneau(s)
 
     @discord.ui.button(label="Statut", emoji="📊", style=discord.ButtonStyle.secondary, custom_id="ori:s", row=1)
@@ -8138,7 +8138,7 @@ class OriPanelView(View):
         fin = s.get("fin") or time.time()
         await interaction.response.send_message(
             f"📊 **{ORIENT_ARBRES[s['arbre']]['nom']}** — étape **{min(s['etape'], 3)}/3** ({ORI_ETAPES[s['etape']]})\n"
-            f"⏱️ Temps écoulé : **{ori_duree(fin - s['debut'])}**\n_{ori_pied(s)}_", ephemeral=True)
+            f"⏱️ Temps écoulé : **{ori_duree(fin - s['debut'])}**\n_{ori_pied(s)}_", ephemeral=False)
         await ori_remonter_panneau(s)
 
     @discord.ui.button(label="Historique", emoji="🗒️", style=discord.ButtonStyle.secondary, custom_id="ori:j", row=1)
@@ -8154,7 +8154,7 @@ class OriPanelView(View):
         texte = "\n".join(lignes) if lignes else "*Aucune question ni proposition pour l'instant.*"
         if len(texte) > 1900:
             texte = "…\n" + texte[-1890:]
-        await interaction.response.send_message("🗒️ **Historique de ton équipe**\n" + texte, ephemeral=True)
+        await interaction.response.send_message("🗒️ **Historique**\n" + texte, ephemeral=False)
         await ori_remonter_panneau(s)
 
 
@@ -8179,8 +8179,10 @@ class OriConfirmView(View):
         ORI_SESSIONS[sid] = s
         ori_sauver()
         self.stop()
-        await interaction.response.edit_message(content="🧭 **Épreuve lancée !** Le chronomètre tourne. Ton indice t'est envoyé en privé ci-dessous.", view=None)
-        await interaction.followup.send(ori_texte_indice(s)[:1990], ephemeral=True)
+        await interaction.response.edit_message(content="🧭 **Épreuve lancée !** Le chronomètre tourne. Ton premier indice arrive juste en dessous.", view=None)
+        canal = bot.get_channel(s["channel"])
+        if canal:
+            await canal.send(ori_texte_indice(s)[:1990])
         await ori_remonter_panneau(s)
         await ori_log_admin(f"🧭 Orientation lancée — {ORIENT_ARBRES[self.arbre]['nom']} ({self.mode}) — {', '.join(f'<@{m.id}>' for m in self.membres)}")
 
@@ -8204,7 +8206,7 @@ def ori_conflit(membres, arbre):
             return f"⛔ {communs[0].mention} a déjà terminé cet arbre."
     for s in ORI_SESSIONS.values():
         if s["arbre"] == arbre and any(m.id in s["membres"] for m in membres):
-            return "⛔ Cet arbre a déjà été joué par un membre de l'équipe."
+            return "⛔ Cet arbre a déjà été joué par ce joueur."
     return ""
 
 
@@ -8214,10 +8216,8 @@ def ori_conflit(membres, arbre):
     arbre=[app_commands.Choice(name=n, value=v) for n, v in ORIENT_CHOIX],
     mode=[app_commands.Choice(name="⏱️ Normal (créneaux de 30 min, questions limitées)", value="normal"),
           app_commands.Choice(name="⚡ Accéléré (questions et propositions illimitées)", value="accelere")])
-@app_commands.describe(arbre="L'arbre que tu choisis", mode="Mode de jeu",
-                       equipier1="Un coéquipier (optionnel)", equipier2="Un autre coéquipier (optionnel)", equipier3="Un autre coéquipier (optionnel)")
-async def slash_orientation(interaction: discord.Interaction, arbre: app_commands.Choice[str], mode: app_commands.Choice[str],
-                            equipier1: discord.Member = None, equipier2: discord.Member = None, equipier3: discord.Member = None):
+@app_commands.describe(arbre="L'arbre que tu choisis", mode="Mode de jeu")
+async def slash_orientation(interaction: discord.Interaction, arbre: app_commands.Choice[str], mode: app_commands.Choice[str]):
     est_candidat = any(r.id == CANDIDAT_ROLE_ID for r in interaction.user.roles)
     if not (est_candidat or is_staff(interaction.user)):
         await interaction.response.send_message("⛔ L'orientation est réservée aux candidats.", ephemeral=True)
@@ -8226,17 +8226,14 @@ async def slash_orientation(interaction: discord.Interaction, arbre: app_command
         nom_cle = "GEMINI_API_KEY" if ORI_IA == "gemini" else "ANTHROPIC_API_KEY"
         await interaction.response.send_message(f"⚠️ `{nom_cle}` n'est pas défini sur le bot : l'orientation ne peut pas démarrer.", ephemeral=True)
         return
-    membres = []
-    for m in [interaction.user, equipier1, equipier2, equipier3]:
-        if m and not m.bot and m.id not in [x.id for x in membres]:
-            membres.append(m)
+    membres = [interaction.user]
     erreur = ori_conflit(membres, arbre.value)
     if erreur:
         await interaction.response.send_message(erreur, ephemeral=True)
         return
     a = ORIENT_ARBRES[arbre.value]
-    txt = (f"{a['emoji']} **{a['nom']}** — mode **{mode.name}**\n👥 Équipe : {', '.join(m.mention for m in membres)}\n\n"
-           "⚠️ **Le chronomètre démarre dès que tu cliques sur Démarrer**, et chaque arbre ne se joue qu'une fois par équipe.")
+    txt = (f"{a['emoji']} **{a['nom']}** — mode **{mode.name}**\n\n"
+           "⚠️ **Le chronomètre démarre dès que tu cliques sur Démarrer**, et chaque arbre ne se joue qu'une fois.")
     await interaction.response.send_message(txt, view=OriConfirmView(interaction.user.id, arbre.value, mode.value, membres), ephemeral=True)
 
 
