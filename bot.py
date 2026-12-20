@@ -7444,6 +7444,22 @@ ORIENT_ARBRES["asie"]["stade"]["clubs"] += [
 ORIENT_ARBRES["amerique"]["stade"]["clubs"] += [
     "The Strongest : club de La Paz fondé en 1908 ; Club Bolívar : club de La Paz fondé en 1925, surnommé « La Academia » / « El Rey de Copas » / « Los Celestes » ; tous deux en première division bolivienne"]
 
+# Classements (instantanés datés, sources recoupées — à rafraîchir avec /orientation_staff verifier ; Transfermarkt prime en cas de différence)
+ORIENT_ARBRES["afrique"]["stade"]["clubs"] += [
+    "CLASSEMENT Shooting Stars, Nigeria Premier Football League 2026-27 (saison du 28 août 2026 au 30 mai 2027, 20 clubs, pause du 23 déc. au 6 janv.) : "
+    "10e sur 20 après 17 matchs, 23 points (6 victoires, 5 nuls, 6 défaites, 20 buts pour, 20 contre, différence 0) — source : tableau du site officiel npfl.com.ng (non daté), "
+    "cohérent avec les tableaux antérieurs (12e avec 15 pts après 12 matchs au 8 nov. 2026 selon Wikipédia). Saison en cours : classement susceptible d'évoluer.",
+    "Shooting Stars a fini 3e du championnat 2025-26 avec 60 points (qualifié en Coupe de la Confédération CAF)"]
+ORIENT_ARBRES["asie"]["stade"]["clubs"] += [
+    "CLASSEMENT Terengganu FC, Malaysia Super League 2026-27 (saison du 22 août 2026 à mai 2027, 12 clubs) : 6e avec 11 points après 9 matchs (3V 2N 4D, 11 buts pour, 14 contre) avant la 10e journée ; "
+    "le 11 décembre 2026 Terengganu a battu Kelantan Red Warrior 4-2 (journée 10), soit 10 matchs et 14 points (4V 2N 4D, 15 buts pour, 16 contre) — position exacte après ce match non confirmée par une source fiable "
+    "(Wikipédia, Malaysian Football League, FotMob). En tête : Johor Darul Ta'zim (27 pts après 9 matchs). Saison en cours : classement susceptible d'évoluer.",
+    "Terengganu FC a fini 5e du championnat 2025-26 (Wikipédia)"]
+ORIENT_ARBRES["amerique"]["stade"]["clubs"] += [
+    "CLASSEMENT Primera División de Bolivia 2026 (championnat calendaire du 3 avril au 13 décembre 2026, TERMINÉ ; 16 clubs, pas de saison « 2026-2027 » en Bolivie) : "
+    "champion Always Ready (70 pts) ; 2e Bolívar : 68 pts (30 matchs, 21V 5N 4D, 69 buts pour, 30 contre, +39) ; 3e The Strongest : 55 pts (30 matchs, 16V 7N 7D, 59 buts pour, 38 contre, +21) ; 4e Real Potosí (49 pts). "
+    "Bolívar (2e) et The Strongest (3e) qualifiés pour la Copa Libertadores 2027 (Bolívar en phase de groupes, The Strongest en phase 2) — sources : Wikipédia (es), El Diario (Bolivie, 16 déc. 2026)"]
+
 ORIENT_CHOIX = [("🌍 Arbre Afrique", "afrique"), ("🌏 Arbre Asie", "asie"), ("🌎 Arbre Amérique du Sud", "amerique")]
 ORI_ETAPES = {1: "Monument", 2: "Stade", 3: "Joueur", 4: "Terminé"}
 
@@ -7748,6 +7764,7 @@ ORI_ETAPE2 = """ÉTAPE 2 — STADE. Le monument est trouvé ; les joueurs cherch
 ORI_ETAPE3 = """ÉTAPE 3 — JOUEUR. Le stade est trouvé ; les joueurs cherchent un joueur (voir fiche). Ils peuvent poser des questions fermées directement sur le JOUEUR (âge, poste, clubs, pays, ligues, transferts, titres, taille, etc.) et sur le stade.
 - SOURCES : 1) la RÉFÉRENCE DU JEU de la fiche (Transfermarkt) prime ; 2) pour tout le reste, cherche D'ABORD sur Transfermarkt (web_search « transfermarkt <nom du joueur> », profil, historique des transferts, statistiques), puis sur d'autres sources fiables (Wikipédia, Soccerway, FBref, site du club) ; 3) EN CAS DE DIFFÉRENCE entre Transfermarkt et une autre source, c'est TOUJOURS Transfermarkt qui l'emporte (la RÉFÉRENCE DU JEU vient de Transfermarkt) ; "incertain" seulement si Transfermarkt n'a pas l'information ET que les autres sources se contredisent.
 - LANGAGE : le joueur peut parler à la première personne comme s'il était le joueur recherché (« j'ai joué… », « mon club… », « l'équipe où j'ai joué… ») : « l'équipe du stade où j'ai joué » = le ou les clubs résidents du stade dans lesquels le joueur a joué. Questions sur les clubs (couleurs de maillot, pays, ville, stade, championnat, titres…) : réponds avec la fiche des clubs et Transfermarkt/web. Couleurs : maillot domicile principal, une nuance de bleu compte comme « bleu » sauf précision ; si plusieurs clubs concernés donnent des réponses différentes, réponds "incertain".
+- CLASSEMENTS : un classement de championnat est un instantané daté (voir la fiche). Réponds avec l'instantané le plus récent de la fiche ; si la question porte sur un classement/une position/des points que la fiche ne donne pas avec certitude (ex. position exacte de Terengganu après le 11 décembre), c'est « incertain » (ou « hors_notes » en mode notes) — ne déduis jamais un classement par calcul.
 - « A-t-il joué pour le club X ? » : oui seulement si X apparaît dans le parcours (équipes de jeunes/réserve non comptées sauf si la question les mentionne).
 - INTERDIT : questions sur le monument → refus "hors_sujet"."""
 
