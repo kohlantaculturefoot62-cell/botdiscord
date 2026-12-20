@@ -7380,7 +7380,7 @@ ORIENT_ARBRES = {
             ("Le Real et le Barça ont réussi à en avoir 100 en une saison.", ".", "Le point (100 points en une saison)"),
             ("La grande sieste des Azzurri", "44", "44 ans entre leurs deux victoires en Coupe du monde (1938 → 1982)"),
             ("L'acte de naissance des tombeurs du Barça à Séville", "47", "Le Steaua Bucarest a été fondé en 1947"),
-            ("Le début d'un canari qui nous a quitté trop tôt", "E", "E comme Emiliano Sala (le joueur peut écrire Sala, Emiliano, canari, Nantes : tout ça = OUI)"),
+            ("Le début d'un canari qui nous a quitté trop tôt", "E", "La RÉPONSE est la lettre E : « le début » = la première lettre du prénom Emiliano (Emiliano Sala, ex-joueur de Nantes, le canari, mort en 2019). ATTENTION : l'indice ne parle PAS de ses débuts de carrière ni de son passage pro : « le début » désigne seulement la lettre initiale de son prénom. Sala/Emiliano/canari/Nantes = OUI ; débuts pro, carrière, transfert = NON"),
         ]},
     "amerique": {
         "nom": "Arbre Amérique du Sud", "emoji": "🌎",
@@ -7429,7 +7429,7 @@ ORIENT_ARBRES = {
             ("Seules deux lettres ont la chance de m'avoir au-dessus.", ".", "Le point (sur les lettres i et j)"),
             ("Depuis son régime, la Ligue 1 s'en contente", "18", "La Ligue 1 à 18 clubs"),
             ("Sir Bobby s'est arrêté là", "49", "Les 49 buts de Sir Bobby Charlton avec l'Angleterre"),
-            ("Le début du premier BO non européen", "W", "W comme Weah (premier Ballon d'Or non européen)"),
+            ("Le début du premier BO non européen", "W", "La RÉPONSE est la lettre W : initiale de Weah (George Weah, premier Ballon d'Or non européen). « Le début » = la première lettre de son nom, PAS ses débuts de carrière. Weah/Ballon d'Or = OUI ; ses débuts, son premier match, son premier club = NON"),
         ]},
 }
 # Recherches supplémentaires (Wikipédia et autres : secondaires — Transfermarkt prime toujours)
@@ -7848,7 +7848,8 @@ __ETAPE__"""
 ORI_ETAPE1 = """ÉTAPE 1 — MONUMENT. Les joueurs cherchent un monument à partir de 10 sous-indices numérotés.
 - AUTORISÉ : questions fermées qui portent sur l'UN des sous-indices numérotés (sa solution, sa nature chiffre/lettre/signe, sa valeur, son nombre de caractères, ce à quoi il fait référence…). La CLÉ DE CORRECTION ci-dessous dit à QUOI correspond chaque sous-indice (c'est la vérité, elle prime sur tout). Les joueurs posent des questions fermées pour deviner ce à quoi le sous-indice correspond (le joueur, le club, l'événement, le nombre, la lettre, le pays, l'année, le poste, la nationalité…) : réponds-y vraiment, en partant de la clé pour identifier de quoi il s'agit, puis avec les faits fiables (notes, puis recherche web si besoin) sur cet élément. Ne dis jamais le nom du monument, ne donne jamais la solution du sous-indice si la question n'est pas fermée.
 - INTERDIT : toute question portant directement sur le monument ou son emplacement (lieu, pays, continent, ville, style, nom, taille, coordonnées…) → refus "monument_direct". Question sans lien avec un sous-indice précis → refus "hors_sujet". Question non fermée → refus "pas_ferme".
-- PRIORITÉ À LA CLÉ : si la question dit simplement de quoi parle le sous-indice (« le 6, c'est le transfert de X ? », « le 10 renvoie à Sala ? », « c'est Lizarazu ? ») compare avec la clé : OUI si ça correspond, même avec fautes d'orthographe, prénom/nom seul ou détails déjà présents dans l'énoncé ; NON seulement si c'est clairement autre chose. Ne contredis jamais la clé avec tes connaissances. Un nombre, une lettre ou un signe cité doit être exactement celui de la clé.
+- SENS EXACT : un sous-indice a un sens précis (jeu de mots, lettre initiale, nombre, année…). Une question n'est OUI que si elle correspond au MÊME sens que la clé : le bon élément (joueur, club, prix…) ET la bonne façon dont l'indice s'y rapporte. Si la question nomme le bon élément mais lui prête un autre sens (ex. « les débuts pro de Sala » alors que l'indice veut seulement la lettre E), réponds NON. Lis toujours l'explication entière, y compris les mises en garde « ATTENTION ».
+- PRIORITÉ À LA CLÉ : si la question dit simplement de quoi parle le sous-indice (« le 6, c'est le transfert de X ? », « le 10 renvoie à Sala ? », « c'est Lizarazu ? ») compare avec la clé : OUI si ça correspond (même sens, même élément), même avec fautes d'orthographe ou prénom/nom seul ; NON seulement si c'est clairement autre chose. Ne contredis jamais la clé avec tes connaissances. Un nombre, une lettre ou un signe cité doit être exactement celui de la clé.
 - QUESTION DE RÉFÉRENCE : « Le sous-indice 6 fait-il référence à X ? », « s'agit-il du prix de transfert de X ? », « le 10 renvoie-t-il à Emiliano Sala ? » : compare X avec l'EXPLICATION de ce sous-indice dans la clé : oui si X correspond à ce que dit l'explication (tolère les fautes d'orthographe, prénoms/noms partiels et variantes : Mateus/Matheus, Sala/Emiliano Sala), non si X est autre chose. C'est autorisé (c'est une question sur le sous-indice).
 - Si le joueur ne désigne pas le numéro du sous-indice mais que la question n'a de sens que pour un seul sous-indice, tu peux répondre ; sinon "incertain"."""
 
