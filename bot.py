@@ -8354,10 +8354,6 @@ def ori_conflit(membres, arbre):
           app_commands.Choice(name="⚡ Accéléré (questions et propositions illimitées)", value="accelere")])
 @app_commands.describe(arbre="L'arbre que tu choisis", mode="Mode de jeu")
 async def slash_orientation(interaction: discord.Interaction, arbre: app_commands.Choice[str], mode: app_commands.Choice[str]):
-    est_candidat = any(r.id == CANDIDAT_ROLE_ID for r in interaction.user.roles)
-    if not (est_candidat or is_staff(interaction.user)):
-        await interaction.response.send_message("⛔ L'orientation est réservée aux candidats.", ephemeral=True)
-        return
     if not ori_cle_ok():
         nom_cle = "GEMINI_API_KEY" if ORI_IA == "gemini" else "ANTHROPIC_API_KEY"
         await interaction.response.send_message(f"⚠️ `{nom_cle}` n'est pas défini sur le bot : l'orientation ne peut pas démarrer.", ephemeral=True)
