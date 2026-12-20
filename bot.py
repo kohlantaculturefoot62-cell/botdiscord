@@ -5,6 +5,7 @@ import random
 import asyncio
 import datetime
 import unicodedata
+import difflib
 import aiohttp
 import discord
 from discord import app_commands
@@ -641,6 +642,12 @@ JEUX_REGLES = {
         "• Tout le monde joue en même temps et reçoit les noms dans le même ordre. Le lanceur (un orga) peut révéler avant la fin du temps.\n"
         "• **Tout bon : 10 pts** · 2 erreurs : 7 pts · 3 erreurs : 5 pts · 4 erreurs : 3 pts · 5 erreurs : 0 pt. Classement pas fini à temps = 0 pt.\n"
         "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut. Lancé par un orga."),
+    "devine": ("🕵️ Devine le joueur (orgas)",
+        "Je raconte la **carrière d'un joueur de foot de façon détournée**, en **4 indices** donnés **un par un**.\n"
+        "• Clique sur **🙋 Je participe**, puis sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
+        "• Tu as **15 s** par indice (réglable) ; si tout le monde a répondu ou passé, on passe tout de suite au suivant.\n"
+        "• Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
+        "• Le nom de famille ou un surnom connu suffit, les petites fautes sont tolérées."),
     "squaretwist": ("🔲 Squaretwist (coopératif)",
         "**Jeu coopératif** : toute l'équipe cherche à retrouver, grâce aux indices, la **place** et l'**orientation** des cartes du carré de chaque joueur. **Un seul score d'équipe.**\n\n"
         "**Les indices** — Chaque joueur a un carré de **4 cartes** (2×2) avec un **mot sur chaque côté** de chaque carte, plus une **5ᵉ carte en trop**. "
@@ -698,7 +705,8 @@ async def slash_jeux(interaction: discord.Interaction):
             "🔠 `/lettres` — Le mot le plus long avec 10 lettres tirées au sort\n"
             "🎩 `/pendu_foot` — Pendu : joueurs, clubs, stades, termes de foot\n"
             "❓ `/qui_suis_je` — Devine le joueur grâce aux indices\n"
-            "5️⃣ `/top5` — Top 5 à l'aveugle (orgas) : classe 5 joueurs donnés un par un, sans retour en arrière\n\n"
+            "5️⃣ `/top5` — Top 5 à l'aveugle (orgas) : classe 5 joueurs donnés un par un, sans retour en arrière\n"
+            "🕵️ `/devine` — Devine le joueur (orgas) : sa carrière racontée de travers, 4 indices\n\n"
             "**🤝 Coopératif**\n"
             "🔲 `/squaretwist` — Retrouvez ensemble la place et l'orientation des cartes grâce aux indices (2 à 10 joueurs, celui qui lance choisit qui joue)\n\n"
             "🛑 `/arreter_jeu` — Arrête la partie en cours dans ce salon (lanceur ou orga)\n"
@@ -6827,6 +6835,434 @@ async def slash_top5(
                     except discord.HTTPException:
                         pass
         await channel.send(embed=discord.Embed(title="🏆 Classement final — Top 5 à l'aveugle", description=format_scores(scores), color=discord.Color.gold()))
+    finally:
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+# ==========================================
+# 🕵️ DEVINE LE JOUEUR — la carrière d'un joueur racontée de travers, 4 indices
+# ==========================================
+DEVINE_POINTS = [5, 3, 2, 1]          # points si on trouve à l'indice 1, 2, 3, 4
+DEVINE_AMBIGUS = {"ronaldo", "sergio"}  # noms trop vagues : on demande de préciser (la réponse n'est pas validée)
+
+DEVINE_JOUEURS = [
+    {"nom": "Thierry Henry", "alias": ["henry", "titi"],
+     "indices": [
+         "Un garçon très doué se fait recruter par un vieux monsieur, puis envoyé ailleurs, où il ne sait pas quoi faire pendant des mois.",
+         "Le même vieux monsieur le rappelle et lui dit de changer de place. Dès lors, tout le monde l'adore.",
+         "Il devient le meilleur de l'histoire de sa boîte, puis la quitte pour tout gagner en une seule année.",
+         "Il finit sa carrière très loin de chez lui, et tout un pays lui en veut encore pour un geste du bras.",
+     ]},
+    {"nom": "Andrea Pirlo", "alias": ["pirlo"],
+     "indices": [
+         "Un monsieur calme ne court jamais, mais on lui donne le ballon dès qu'il y a un problème.",
+         "Son club l'envoie en prêt à droite à gauche. Un entraîneur lui dit de reculer d'un cran et il devient bien meilleur.",
+         "Son club le laisse partir gratuitement parce qu'il est trop vieux, et le rival en profite pendant des années.",
+         "Un jour, il tire un penalty d'une façon que personne n'ose faire, puis il finit sa carrière loin de chez lui.",
+     ]},
+    {"nom": "Gareth Bale", "alias": ["bale"],
+     "indices": [
+         "Un monsieur arrive dans un club et ne gagne aucun match pendant des mois et des mois. Personne ne comprend ce qu'il fait là.",
+         "On lui demande de changer de rôle, il devient très rapide, et on le paie plus cher que n'importe qui avant lui pour le faire déménager.",
+         "Il passe des années au même endroit et gagne plus de trophées que presque tout le monde, mais l'entraîneur finit par ne plus le faire jouer.",
+         "Il marque un jour un but acrobatique avec le dos tourné, puis il dit que son vrai sport préféré se joue avec un petit trou.",
+     ]},
+    {"nom": "Olivier Giroud", "alias": ["giroud"],
+     "indices": [
+         "Un monsieur doit prouver à chaque fois qu'il n'est pas le premier choix, et il le prouve à chaque fois sans que personne le remarque.",
+         "Il commence dans de petits clubs, devient champion avec un club qui n'avait jamais rien gagné, puis traverse la mer.",
+         "Il passe plusieurs années dans un club, puis va chez le rival de la même ville, avant de changer encore d'endroit.",
+         "Il bat un record de sa sélection qui appartenait à quelqu'un de bien plus célèbre que lui.",
+     ]},
+    {"nom": "Zlatan Ibrahimović", "alias": ["ibrahimovic", "ibra", "zlatan"],
+     "indices": [
+         "Un monsieur très sûr de lui change de maison tous les deux ans, et à chaque fois il explique que c'est grâce à lui que ça marche.",
+         "Il commence dans son petit pays, puis il enchaîne les trophées partout où il va. Il a joué pour les deux équipes qui se détestent dans une même ville.",
+         "À un âge où les autres arrêtent, il se déchire le genou, mais il continue de jouer des années, très loin de chez lui.",
+         "On lui a fait une statue devant le stade de son tout premier club, et il l'a probablement trouvée trop petite.",
+     ]},
+    {"nom": "Ronaldinho", "alias": ["ronaldinho", "ronaldinho gaucho"],
+     "indices": [
+         "Un monsieur sourit tout le temps sur le terrain et n'a pas l'air de s'entraîner beaucoup.",
+         "Il quitte son pays pour un club moyen, puis il va dans un grand club où même les supporters adverses se lèvent pour l'applaudir.",
+         "Il perd peu à peu sa place et part finir sa carrière dans des clubs de moins en moins connus, dans plusieurs pays.",
+         "Un jour, il envoie le ballon de très loin au-dessus d'un gardien qui n'a rien compris.",
+     ]},
+    {"nom": "Karim Benzema", "alias": ["benzema", "karim"],
+     "indices": [
+         "Un monsieur fait presque tout le travail à la place de son voisin pendant des années, sans que personne le remercie.",
+         "Il part très jeune de chez lui et reste très longtemps dans l'ombre d'un collègue plus médiatique.",
+         "Quand le collègue s'en va, il devient enfin le patron et reçoit la récompense individuelle ultime.",
+         "Il est écarté de l'équipe nationale pendant des années à cause d'une histoire de chantage, puis il finit sa carrière là où il y a beaucoup de sable.",
+     ]},
+    {"nom": "Kevin De Bruyne", "alias": ["de bruyne", "debruyne", "kdb", "bruyne"],
+     "indices": [
+         "Un monsieur est jugé pas assez bon par un entraîneur, et il prouve ensuite à tout le monde que cet entraîneur avait tort.",
+         "Il est prêté, puis revendu, puis il devient le meilleur de son poste dans un pays qui n'est pas le sien.",
+         "Il passe très longtemps à servir sur un plateau les buts de ses coéquipiers, jusqu'à ce qu'on lui dise qu'on n'a plus besoin de lui.",
+         "Il finit sa carrière là où on mange beaucoup de pizzas.",
+     ]},
+    {"nom": "Neymar", "alias": ["neymar", "neymar jr"],
+     "indices": [
+         "Un garçon est tellement fort que tout le monde le compare à son idole, mais on le critique tout le temps parce qu'il tombe beaucoup.",
+         "Il quitte son club d'enfance pour jouer avec son meilleur ami, puis il veut sortir de son ombre.",
+         "Il part pour un montant jamais vu avant, qui n'a toujours pas été battu, et il n'est jamais à 100 % à cause des blessures.",
+         "Il bat le record d'un très ancien roi de son pays, puis il retourne dans son club d'enfance après un détour chaud et sec.",
+     ]},
+    {"nom": "Kylian Mbappé", "alias": ["mbappe", "kylian"],
+     "indices": [
+         "Un adolescent est déjà plus connu que son entraîneur.",
+         "Il est d'abord prêté, puis acheté pour un montant énorme.",
+         "Il reste longtemps dans le même club, il en devient le meilleur buteur, et pendant des années tout le monde dit qu'il va partir sans que ça arrive.",
+         "Il marque trois fois dans un match très important et perd quand même. Puis il finit par rejoindre le club dont il rêvait depuis tout petit.",
+     ]},
+    {"nom": "Robert Lewandowski", "alias": ["lewandowski", "lewa", "lewy"],
+     "indices": [
+         "Un garçon est renvoyé de son club formateur à cause de son physique, puis il revient plus fort que tout le monde.",
+         "Il devient champion dans un pays, puis dans un autre, sans jamais changer de rôle : marquer.",
+         "Il bat un record de buts qui tenait depuis une éternité.",
+         "Il quitte un club tout rouge pour un club bleu et rouge, alors qu'il n'avait presque plus rien à y prouver.",
+     ]},
+    {"nom": "Luka Modrić", "alias": ["modric"],
+     "indices": [
+         "Un petit gabarit est prêté deux fois à des petits clubs avant d'être jugé assez bon pour son club.",
+         "Il part à l'étranger, où il galère pendant un an, puis il devient indispensable.",
+         "À un âge avancé, il reçoit la récompense individuelle suprême, alors qu'elle était réservée à deux autres depuis très longtemps.",
+         "Il perd une finale avec son pays, mais on lui donne quand même un trophée personnel à la fin.",
+     ]},
+    {"nom": "Lionel Messi", "alias": ["messi", "leo messi", "lionel", "la pulga"],
+     "indices": [
+         "Un tout petit garçon doit se faire piquer régulièrement pour grandir, et il finit par être énorme dans son domaine.",
+         "Il signe son premier contrat sur un bout de papier, puis reste très longtemps dans la même boîte avant de s'en faire virer pour un problème de comptabilité.",
+         "Il change de pays, ne gagne presque rien d'important, puis part se mettre au soleil.",
+         "Il gagne enfin le seul trophée qui lui manquait, et tout un pays pleure de joie.",
+     ]},
+    {"nom": "Cristiano Ronaldo", "alias": ["cristiano ronaldo", "cristiano", "cr7", "c ronaldo"],
+     "indices": [
+         "Un gamin d'une île sait déjà qu'il sera le meilleur du monde, et il passe sa vie à compter ses abdos.",
+         "Il part très jeune de chez lui, un vieil entraîneur lui fait confiance, et il gagne rapidement une grosse récompense individuelle.",
+         "Il change de pays plusieurs fois, retourne même au premier endroit où on l'a aimé, et gagne partout où il passe.",
+         "Il finit sa carrière loin de l'Europe, et il crie toujours le même mot après chaque but.",
+     ]},
+    {"nom": "Zinédine Zidane", "alias": ["zidane", "zizou", "zinedine"],
+     "indices": [
+         "Un monsieur qui commence à perdre ses cheveux danse avec un ballon sans jamais courir vite.",
+         "Il grandit dans le sud, change de ville plusieurs fois, jusqu'à ce qu'un très gros club le prenne pour un montant jamais vu avant.",
+         "Il marque une volée magnifique lors d'un match très important, puis devient entraîneur et gagne tout trois fois de suite.",
+         "Il termine sa carrière par un geste de la tête qu'on lui reproche encore.",
+     ]},
+    {"nom": "Antoine Griezmann", "alias": ["griezmann", "grizou", "antoine"],
+     "indices": [
+         "Un petit garçon est refusé partout parce qu'il est trop petit, et il part loin de chez lui pour avoir sa chance.",
+         "Il passe d'un petit club à un plus gros, puis part pour un club encore plus gros où ça se passe mal, avant de revenir à son ancien club.",
+         "Il annonce son choix dans un documentaire télévisé qui énerve beaucoup de monde.",
+         "Il fait une danse de jeu vidéo pour fêter ses buts avec son pays.",
+     ]},
+    {"nom": "Paul Pogba", "alias": ["pogba", "paul"],
+     "indices": [
+         "Un jeune garçon se dispute avec son club formateur et part gratuitement, puis devient excellent ailleurs.",
+         "Il revient à la maison pour un montant record, mais ne retrouve jamais son meilleur niveau.",
+         "Il repart gratuitement, retourne dans le club où il était excellent, mais enchaîne les blessures et les suspensions.",
+         "Il fait des danses bizarres avec ses mains et lève un trophée avec son pays.",
+     ]},
+    {"nom": "N'Golo Kanté", "alias": ["kante", "ngolo", "ngolo kante"],
+     "indices": [
+         "Un monsieur très discret court partout sur le terrain, sourit tout le temps, et personne n'a jamais vraiment entendu le son de sa voix.",
+         "Il aide un petit club à gagner ce que personne ne pensait possible, puis un gros club le prend.",
+         "Il gagne beaucoup de trophées, puis quitte l'Europe pour aller gagner plus d'argent.",
+         "Un proverbe dit que la planète est recouverte d'eau à 70 % et que le reste, c'est lui.",
+     ]},
+    {"nom": "Mohamed Salah", "alias": ["salah", "mo salah"],
+     "indices": [
+         "Un garçon fait plusieurs heures de route chaque jour pour pouvoir jouer au football.",
+         "Il est jugé pas assez bon par un gros club, est prêté à plusieurs endroits, puis est racheté par un autre gros club.",
+         "Il bat le record de buts en une saison dans un championnat très difficile.",
+         "Dans son pays, on l'appelle comme un roi des temps anciens.",
+     ]},
+    {"nom": "Sergio Ramos", "alias": ["ramos"],
+     "indices": [
+         "Un monsieur très agressif marque souvent de la tête et passe son temps à se faire exclure.",
+         "Il quitte son premier club très jeune pour un plus gros, et y reste des années et des années.",
+         "Il marque de la tête dans les dernières minutes d'un match où son équipe perd presque, et sauve tout.",
+         "Il quitte son club de toujours pour aller dans la ville des lumières.",
+     ]},
+    {"nom": "Wayne Rooney", "alias": ["rooney", "wayne"],
+     "indices": [
+         "Un garçon marque à 16 ans un but magnifique qui arrête une très longue série de victoires d'un autre club.",
+         "Il part pour un gros club où il reste longtemps et gagne tout ce qu'il y a à gagner.",
+         "Il devient le meilleur buteur de l'histoire de son club.",
+         "Il revient dans son tout premier club avant de partir finir loin de chez lui.",
+     ]},
+    {"nom": "Steven Gerrard", "alias": ["gerrard", "stevie g"],
+     "indices": [
+         "Un monsieur passe toute sa vie dans le même club en rêvant d'un titre précis qu'il ne gagne jamais.",
+         "Il mène son équipe à une remontée improbable après avoir été mené largement à la mi-temps d'un match très important.",
+         "Il rate pourtant le titre de ses rêves à cause d'une glissade.",
+         "Il termine sa carrière loin de chez lui, puis devient entraîneur dans le pays du whisky.",
+     ]},
+    {"nom": "Ronaldo Nazário", "alias": ["ronaldo nazario", "nazario", "r9", "le phenomene", "ronaldo luis nazario"],
+     "indices": [
+         "Un jeune garçon est tellement rapide et puissant qu'on dit qu'il n'est pas humain.",
+         "Il traverse l'océan, puis l'Europe, change de club presque chaque année au début et inscrit des buts à la pelle.",
+         "Il se blesse gravement aux genoux plusieurs fois, et tout le monde pense qu'il ne reviendra jamais.",
+         "Il revient et gagne un grand tournoi avec son pays, avec une coupe de cheveux très étrange.",
+     ]},
+    {"nom": "Andrés Iniesta", "alias": ["iniesta"],
+     "indices": [
+         "Un petit garçon pleure en quittant sa famille pour aller dans un centre de formation, puis devient un maître à jouer silencieux.",
+         "Il passe presque toute sa carrière au même endroit avec ses amis d'enfance, et ils gagnent tout ensemble.",
+         "Il marque un but à la fin d'un match très important qui rend tout un pays heureux pour la première fois.",
+         "Il finit sa carrière à l'autre bout du monde, dans un pays qu'on n'imaginait pas pour un joueur de ce niveau.",
+     ]},
+    {"nom": "Sergio Agüero", "alias": ["aguero", "kun aguero", "kun"],
+     "indices": [
+         "Un adolescent joue en première division à 15 ans, plus jeune que presque tout le monde avant lui.",
+         "Il devient le meilleur de ses collègues, puis change de pays pour un autre grand club.",
+         "Il marque à la dernière seconde du dernier match, et son club gagne enfin après une très longue attente.",
+         "Il arrête sa carrière brutalement à cause d'un problème au cœur, puis devient une star de la diffusion en direct sur internet.",
+     ]},
+    {"nom": "Luis Suárez", "alias": ["suarez", "luis suarez"],
+     "indices": [
+         "Un monsieur est très bon pour marquer, mais encore meilleur pour avoir des problèmes avec les règles.",
+         "Il mord un adversaire plusieurs fois, dans plusieurs clubs.",
+         "Il gagne tout avec un club où il retrouve son ami et un très petit génie, puis se fait virer par un coup de téléphone.",
+         "Il termine sa carrière en jouant au soleil avec son meilleur ami.",
+     ]},
+    {"nom": "Eden Hazard", "alias": ["hazard", "eden"],
+     "indices": [
+         "Un garçon est tellement fort que tout le monde dit qu'il peut devenir le meilleur du monde, mais il s'entraîne peu et prend du poids pendant les vacances.",
+         "Il part d'un petit pays vers un autre, gagne beaucoup avec un club bleu, puis part pour le club de ses rêves.",
+         "Une fois dans le club de ses rêves, il se blesse tout le temps et n'est plus jamais le même.",
+         "Il arrête sa carrière bien plus tôt que prévu, en disant qu'il a tout donné.",
+     ]},
+    {"nom": "Manuel Neuer", "alias": ["neuer"],
+     "indices": [
+         "Un monsieur joue avec ses pieds comme un attaquant et laisse tout le monde bouche bée alors qu'on lui demande juste de garder les cages.",
+         "Il passe de son club d'enfance au plus grand club de son pays, ce qui énerve tous les fans de son club d'origine.",
+         "Il gagne tout avec ce club, plusieurs fois, et avec son pays.",
+         "Il sort tellement loin de ses cages qu'on dit qu'il joue en défense.",
+     ]},
+    {"nom": "Didier Drogba", "alias": ["drogba"],
+     "indices": [
+         "Un monsieur ne devient professionnel qu'à presque 23 ans, et pourtant il devient une légende.",
+         "Il devient connu dans un club du sud d'un pays, puis part dans un autre pays pour une somme énorme.",
+         "Il marque de la tête en toute fin de match, puis réussit le dernier penalty de la séance qui donne la plus grosse récompense à son club.",
+         "Il utilise un micro à la télévision pour demander à tout son pays d'arrêter les combats.",
+     ]},
+    {"nom": "Ángel Di María", "alias": ["di maria", "dimaria", "fideo"],
+     "indices": [
+         "Un monsieur est souvent sous-estimé, mais il fait toujours quelque chose quand il y a un gros match.",
+         "Il part en Europe, change de club plusieurs fois et gagne beaucoup partout, malgré un passage raté dans un club anglais.",
+         "Il marque dans plusieurs finales avec son pays, qui n'avait rien gagné pendant des décennies.",
+         "Il revient à la fin de sa carrière dans le club de ses débuts, dans la ville où il est né.",
+     ]},
+]
+
+
+def devine_nettoyer(texte: str) -> str:
+    t = normaliser(texte)
+    t = re.sub(r"[^a-z0-9 ]", " ", t.replace("'", ""))
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def devine_est_bon(joueur: dict, reponse: str) -> bool:
+    """Vrai si la réponse correspond au joueur (nom complet, nom de famille ou surnom, fautes légères tolérées)."""
+    rep = devine_nettoyer(reponse)
+    if not rep:
+        return False
+    candidats = {devine_nettoyer(joueur["nom"])} | {devine_nettoyer(a) for a in joueur["alias"]}
+    if rep in candidats:
+        return True
+    return any(len(c) >= 5 and difflib.SequenceMatcher(None, rep, c).ratio() >= 0.86 for c in candidats)
+
+
+class DevineManche:
+    def __init__(self, joueur: dict, joueurs: set):
+        self.joueur = joueur
+        self.joueurs = set(joueurs)
+        self.trouve = {}          # uid -> index de l'indice où il a trouvé (0 à 3)
+        self.etat = {}            # uid -> "rep" / "passer" pour l'indice en cours
+        self.indice = 0
+        self.ouvert = False
+        self.evt = asyncio.Event()
+
+    def nouvel_indice(self, i: int):
+        self.indice = i
+        self.etat = {}
+        self.evt = asyncio.Event()
+        self.ouvert = True
+
+    def verifier_fin(self):
+        if all(u in self.trouve or u in self.etat for u in self.joueurs):
+            self.evt.set()
+
+
+class DevineModal(discord.ui.Modal):
+    def __init__(self, manche: DevineManche):
+        super().__init__(title="Ta réponse (définitive)")
+        self.manche = manche
+        self.indice_ouvert = manche.indice
+        self.champ = discord.ui.TextInput(label="Quel est ce joueur ?", max_length=60, required=True)
+        self.add_item(self.champ)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        m = self.manche
+        uid = interaction.user.id
+        if not m.ouvert or m.indice != self.indice_ouvert:
+            await interaction.response.send_message("⌛ Trop tard, cet indice est terminé.", ephemeral=True)
+            return
+        if uid in m.trouve or uid in m.etat:
+            await interaction.response.send_message("🔒 Tu as déjà répondu à cet indice.", ephemeral=True)
+            return
+        texte = self.champ.value
+        if devine_nettoyer(texte) in DEVINE_AMBIGUS:
+            await interaction.response.send_message("🤔 Trop vague : précise le nom (ou le prénom). Ta réponse n'est **pas** validée, tu peux réessayer.", ephemeral=True)
+            return
+        m.etat[uid] = "rep"
+        if devine_est_bon(m.joueur, texte):
+            m.trouve[uid] = m.indice
+            await interaction.response.send_message(f"✅ **Bonne réponse !** Tu gagnes **{DEVINE_POINTS[m.indice]} pt(s)**. Chut, ne dis rien aux autres !", ephemeral=True)
+        else:
+            await interaction.response.send_message("❌ Raté... ta réponse est verrouillée pour cet indice. Tu pourras retenter au prochain.", ephemeral=True)
+        m.verifier_fin()
+
+
+class DevineView(View):
+    def __init__(self, manche: DevineManche):
+        super().__init__(timeout=None)
+        self.manche = manche
+
+    async def _verif(self, interaction: discord.Interaction) -> bool:
+        m = self.manche
+        if interaction.user.id not in m.joueurs:
+            await interaction.response.send_message("⛔ Tu n'as pas rejoint cette partie.", ephemeral=True)
+            return False
+        if not m.ouvert:
+            await interaction.response.send_message("⌛ Cet indice est terminé.", ephemeral=True)
+            return False
+        if interaction.user.id in m.trouve:
+            await interaction.response.send_message("✅ Tu as déjà trouvé, attends les autres.", ephemeral=True)
+            return False
+        if interaction.user.id in m.etat:
+            await interaction.response.send_message("🔒 Tu as déjà répondu à cet indice, ton choix est définitif.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Répondre", emoji="✍️", style=discord.ButtonStyle.primary)
+    async def bouton_repondre(self, interaction: discord.Interaction, button):
+        if await self._verif(interaction):
+            await interaction.response.send_modal(DevineModal(self.manche))
+
+    @discord.ui.button(label="Passer", emoji="⏭️", style=discord.ButtonStyle.secondary)
+    async def bouton_passer(self, interaction: discord.Interaction, button):
+        if not await self._verif(interaction):
+            return
+        self.manche.etat[interaction.user.id] = "passer"
+        await interaction.response.send_message("⏭️ Tu passes pour cet indice (définitif).", ephemeral=True)
+        self.manche.verifier_fin()
+
+
+class DevineLobbyView(View):
+    def __init__(self, lanceur_id: int):
+        super().__init__(timeout=None)
+        self.lanceur_id = lanceur_id
+        self.joueurs = {lanceur_id}
+        self.evt = asyncio.Event()
+
+    @discord.ui.button(label="Je participe", emoji="🙋", style=discord.ButtonStyle.success)
+    async def bouton_join(self, interaction: discord.Interaction, button):
+        self.joueurs.add(interaction.user.id)
+        await interaction.response.send_message("🙋 Tu es dans la partie !", ephemeral=True)
+
+    @discord.ui.button(label="Lancer maintenant", emoji="▶️", style=discord.ButtonStyle.primary)
+    async def bouton_go(self, interaction: discord.Interaction, button):
+        if interaction.user.id != self.lanceur_id and not is_staff(interaction.user):
+            await interaction.response.send_message("⛔ Seul le lanceur (ou un orga) peut lancer.", ephemeral=True)
+            return
+        self.evt.set()
+        await interaction.response.send_message("▶️ C'est parti !", ephemeral=True)
+
+
+def devine_texte_indices(joueur: dict, nb: int) -> str:
+    return "\n\n".join(f"**Indice {i + 1}** *(vaut {DEVINE_POINTS[i]} pt{'s' if DEVINE_POINTS[i] > 1 else ''})* — {joueur['indices'][i]}" for i in range(nb))
+
+
+@bot.tree.command(name="devine", description="🕵️ Devine le joueur : 4 indices (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(
+    manches="Nombre de joueurs à deviner (défaut : 3)",
+    temps="Secondes par indice (défaut : 15)"
+)
+async def slash_devine(
+    interaction: discord.Interaction,
+    manches: app_commands.Range[int, 1, 10] = 3,
+    temps: app_commands.Range[int, 10, 90] = 15
+):
+    # Commande réservée aux orgas : aux autres on ne dévoile rien.
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    if not await reserver_salon(interaction):
+        return
+    channel = interaction.channel
+    scores = {}
+    try:
+        lobby = DevineLobbyView(interaction.user.id)
+        await interaction.response.send_message(
+            "🕵️ **DEVINE LE JOUEUR** — on raconte la carrière d'un joueur de foot **de façon détournée**.\n"
+            f"• Je donne **4 indices, un par un** ({temps}s pour répondre à chacun). Clique sur **✍️ Répondre** (ta réponse reste privée) ou **⏭️ Passer**.\n"
+            "• 🔒 **Une fois validée, ta réponse est définitive.** Si tout le monde a répondu ou passé, on passe tout de suite à l'indice suivant.\n"
+            "• 🏆 Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
+            f"• {manches} joueur(s) à trouver.\n\n"
+            "🙋 Clique sur **Je participe** (30 s). Le lanceur peut lancer plus tôt avec ▶️.", view=lobby)
+        msg_lobby = await interaction.original_response()
+        try:
+            await asyncio.wait_for(lobby.evt.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await msg_lobby.edit(view=None)
+        except discord.HTTPException:
+            pass
+        joueurs = set(lobby.joueurs)
+        if len(joueurs) < 1:
+            return
+        await channel.send("🕵️ Partie lancée avec : " + ", ".join(f"<@{u}>" for u in joueurs))
+        choisis = random.sample(DEVINE_JOUEURS, min(manches, len(DEVINE_JOUEURS)))
+        for numero, joueur in enumerate(choisis, start=1):
+            m = DevineManche(joueur, joueurs)
+            await asyncio.sleep(3)
+            for i in range(4):
+                m.nouvel_indice(i)
+                vue = DevineView(m)
+                msg = await channel.send(embed=discord.Embed(
+                    title=f"🕵️ Joueur {numero}/{len(choisis)} — indice {i + 1}/4",
+                    description=devine_texte_indices(joueur, i + 1) + f"\n\n⏳ **{temps} secondes** pour répondre.",
+                    color=discord.Color.blurple()), view=vue)
+                try:
+                    await asyncio.wait_for(m.evt.wait(), timeout=temps)
+                except asyncio.TimeoutError:
+                    pass
+                m.ouvert = False
+                try:
+                    await msg.edit(view=None)
+                except discord.HTTPException:
+                    pass
+                if all(u in m.trouve for u in m.joueurs):
+                    break
+            gagnants = []
+            for uid, idx in sorted(m.trouve.items(), key=lambda x: x[1]):
+                scores[uid] = scores.get(uid, 0) + DEVINE_POINTS[idx]
+                gagnants.append(f"✅ <@{uid}> — indice {idx + 1} → **+{DEVINE_POINTS[idx]}**")
+            rates = [f"❌ <@{u}>" for u in m.joueurs if u not in m.trouve]
+            desc = f"C'était **{joueur['nom']}** !\n\n" + ("\n".join(gagnants) if gagnants else "*Personne n'a trouvé.*")
+            if rates:
+                desc += "\n\n" + " ".join(rates) + " : pas trouvé."
+            desc += "\n\n**Classement :**\n" + format_scores(scores)
+            await channel.send(embed=discord.Embed(title=f"🕵️ Joueur {numero}/{len(choisis)} — la réponse", description=desc, color=discord.Color.green()))
+        await channel.send(embed=discord.Embed(title="🏆 Classement final — Devine le joueur", description=format_scores(scores), color=discord.Color.gold()))
     finally:
         parties_en_cours.discard(channel.id)
         parties_taches.pop(channel.id, None)
