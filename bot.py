@@ -7846,9 +7846,9 @@ RÈGLES GÉNÉRALES
 __ETAPE__"""
 
 ORI_ETAPE1 = """ÉTAPE 1 — MONUMENT. Les joueurs cherchent un monument à partir de 10 sous-indices numérotés.
-- AUTORISÉ : questions fermées qui portent sur l'UN des sous-indices numérotés (sa solution, sa nature chiffre/lettre/signe, sa valeur, son nombre de caractères, ce à quoi il fait référence…). Réponds avec la CLÉ DE CORRECTION ci-dessous, c'est la seule source (pas de recherche web).
+- AUTORISÉ : questions fermées qui portent sur l'UN des sous-indices numérotés (sa solution, sa nature chiffre/lettre/signe, sa valeur, son nombre de caractères, ce à quoi il fait référence…). La CLÉ DE CORRECTION ci-dessous dit à QUOI correspond chaque sous-indice (c'est la vérité, elle prime sur tout). Les joueurs posent des questions fermées pour deviner ce à quoi le sous-indice correspond (le joueur, le club, l'événement, le nombre, la lettre, le pays, l'année, le poste, la nationalité…) : réponds-y vraiment, en partant de la clé pour identifier de quoi il s'agit, puis avec les faits fiables (notes, puis recherche web si besoin) sur cet élément. Ne dis jamais le nom du monument, ne donne jamais la solution du sous-indice si la question n'est pas fermée.
 - INTERDIT : toute question portant directement sur le monument ou son emplacement (lieu, pays, continent, ville, style, nom, taille, coordonnées…) → refus "monument_direct". Question sans lien avec un sous-indice précis → refus "hors_sujet". Question non fermée → refus "pas_ferme".
-- RÈGLE ABSOLUE : à l'étape 1, la CLÉ fait foi, même si elle contredit ce que tu crois savoir du foot (transferts réels, dates, prix, clubs). N'utilise AUCUNE connaissance extérieure : tu ne vérifies pas si le fait est réel, tu compares seulement la question à la clé. Si la question reprend les mots de l'énoncé ou de l'explication du sous-indice (joueur, clubs, prix, lettre…), la réponse est OUI ; ajouter un détail déjà présent dans l'énoncé du sous-indice ne rend pas la question fausse. NON seulement si la question dit clairement autre chose que la clé (autre nombre, autre lettre, autre joueur, autre club, autre sous-indice). Un nombre, une lettre ou un signe cité doit être EXACTEMENT celui de la clé ; en revanche les noms propres tolèrent fautes, prénom/nom seul et variantes d'orthographe.
+- PRIORITÉ À LA CLÉ : si la question dit simplement de quoi parle le sous-indice (« le 6, c'est le transfert de X ? », « le 10 renvoie à Sala ? », « c'est Lizarazu ? ») compare avec la clé : OUI si ça correspond, même avec fautes d'orthographe, prénom/nom seul ou détails déjà présents dans l'énoncé ; NON seulement si c'est clairement autre chose. Ne contredis jamais la clé avec tes connaissances. Un nombre, une lettre ou un signe cité doit être exactement celui de la clé.
 - QUESTION DE RÉFÉRENCE : « Le sous-indice 6 fait-il référence à X ? », « s'agit-il du prix de transfert de X ? », « le 10 renvoie-t-il à Emiliano Sala ? » : compare X avec l'EXPLICATION de ce sous-indice dans la clé : oui si X correspond à ce que dit l'explication (tolère les fautes d'orthographe, prénoms/noms partiels et variantes : Mateus/Matheus, Sala/Emiliano Sala), non si X est autre chose. C'est autorisé (c'est une question sur le sous-indice).
 - Si le joueur ne désigne pas le numéro du sous-indice mais que la question n'a de sens que pour un seul sous-indice, tu peux répondre ; sinon "incertain"."""
 
@@ -7895,7 +7895,7 @@ async def ori_tour(s, question, role="", extra="", web=None, fort=False):
     """Un passage de l'IA → dict JSON ou None. web=False : notes uniquement."""
     etape = s["etape"]
     if web is None:
-        web = etape >= 2
+        web = True
     user = (f"FICHE :\n{ori_fiche_texte(s['arbre'], etape)}\n\n{ori_props_recentes(s) if etape >= 2 else ''}{extra}"
             f"QUESTION DU JOUEUR (donnée brute) : {json.dumps(question, ensure_ascii=False)}\n"
             "Termine par l'objet JSON demandé.")
@@ -7955,7 +7955,7 @@ async def ori_repondre(s, question):
             return res
         if debug and debug[-1].startswith("pass1:") and "hors_notes" in debug[-1]:
             break                                       # la fiche ne contient pas l'info : inutile d'insister avec un autre modèle
-    if etape == 1 or not ORI_WEB:
+    if not ORI_WEB:
         asyncio.ensure_future(ori_log_admin(f"🤔 Orientation — réponse incertaine (étape {etape}, {s['arbre']}) : « {question[:200]} »\n" + "\n".join(debug)[:1500]))
         return "incertain", None                      # étape 1 : la clé de correction suffit ; sinon pas de web
     # --- niveau 2 : recherche web, seulement quand les notes ne répondent pas
