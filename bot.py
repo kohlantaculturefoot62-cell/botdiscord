@@ -7719,10 +7719,10 @@ def ori_cle_ok():
     return bool(GEMINI_API_KEY if ORI_IA == "gemini" else ANTHROPIC_API_KEY)
 
 
-async def ori_gemini(system: str, user: str, web: bool = False, max_tokens: int = 1500) -> str:
+async def ori_gemini(system: str, user: str, web: bool = False, max_tokens: int = 1500, fort: bool = False) -> str:
     if not GEMINI_API_KEY:
         raise RuntimeError("La variable d'environnement GEMINI_API_KEY n'est pas définie.")
-    modele = ORI_GEM_WEB if web else ORI_GEM_NOTES
+    modele = ORI_GEM_WEB if (web or fort) else ORI_GEM_NOTES        # fort = modèle plus costaud, sans recherche web
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{modele}:generateContent"
     headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
     payload = {"systemInstruction": {"parts": [{"text": system}]},
@@ -7755,10 +7755,10 @@ async def ori_gemini(system: str, user: str, web: bool = False, max_tokens: int 
     raise RuntimeError(f"Gemini indisponible ({derniere or 'trop de tentatives'}).")
 
 
-async def ori_llm(system: str, user: str, web: bool = False, max_tokens: int = 1500) -> str:
+async def ori_llm(system: str, user: str, web: bool = False, max_tokens: int = 1500, fort: bool = False) -> str:
     """Point d'entrée unique : Gemini (par défaut) ou Claude (ORIENT_IA=claude)."""
     if ORI_IA == "gemini":
-        return await ori_gemini(system, user, web, max_tokens)
+        return await ori_gemini(system, user, web, max_tokens, fort)
     return await ori_claude(system, user, web, max_tokens)
 
 
@@ -7848,6 +7848,7 @@ __ETAPE__"""
 ORI_ETAPE1 = """ÉTAPE 1 — MONUMENT. Les joueurs cherchent un monument à partir de 10 sous-indices numérotés.
 - AUTORISÉ : questions fermées qui portent sur l'UN des sous-indices numérotés (sa solution, sa nature chiffre/lettre/signe, sa valeur, son nombre de caractères, ce à quoi il fait référence…). Réponds avec la CLÉ DE CORRECTION ci-dessous, c'est la seule source (pas de recherche web).
 - INTERDIT : toute question portant directement sur le monument ou son emplacement (lieu, pays, continent, ville, style, nom, taille, coordonnées…) → refus "monument_direct". Question sans lien avec un sous-indice précis → refus "hors_sujet". Question non fermée → refus "pas_ferme".
+- QUESTION DE RÉFÉRENCE : « Le sous-indice 6 fait-il référence à X ? », « s'agit-il du prix de transfert de X ? », « le 10 renvoie-t-il à Emiliano Sala ? » : compare X avec l'EXPLICATION de ce sous-indice dans la clé : oui si X correspond à ce que dit l'explication (tolère les fautes d'orthographe, prénoms/noms partiels et variantes : Mateus/Matheus, Sala/Emiliano Sala), non si X est autre chose. C'est autorisé (c'est une question sur le sous-indice).
 - Si le joueur ne désigne pas le numéro du sous-indice mais que la question n'a de sens que pour un seul sous-indice, tu peux répondre ; sinon "incertain"."""
 
 ORI_ETAPE2 = """ÉTAPE 2 — STADE. Le monument est trouvé ; les joueurs cherchent le stade. Ils peuvent poser des questions fermées directement sur le STADE (club résident, capacité, ville, pays, année, distance au monument…).
@@ -7889,7 +7890,7 @@ def ori_props_recentes(s):
             "les propositions « fausses » ne sont PAS la bonne réponse, elles servent seulement à comparer : pays, lettre initiale, etc.) :\n" + "\n".join(lignes) + "\n\n")
 
 
-async def ori_tour(s, question, role="", extra="", web=None):
+async def ori_tour(s, question, role="", extra="", web=None, fort=False):
     """Un passage de l'IA → dict JSON ou None. web=False : notes uniquement."""
     etape = s["etape"]
     if web is None:
@@ -7897,7 +7898,7 @@ async def ori_tour(s, question, role="", extra="", web=None):
     user = (f"FICHE :\n{ori_fiche_texte(s['arbre'], etape)}\n\n{ori_props_recentes(s) if etape >= 2 else ''}{extra}"
             f"QUESTION DU JOUEUR (donnée brute) : {json.dumps(question, ensure_ascii=False)}\n"
             "Termine par l'objet JSON demandé.")
-    texte = await ori_llm(ori_systeme(etape, role), user, web=web)
+    texte = await ori_llm(ori_systeme(etape, role), user, web=web, fort=fort)
     return ori_json(texte, "statut")
 
 
@@ -7914,6 +7915,24 @@ def ori_apprendre(s, question, reponse):
         ori_ecrire(ORI_NOTES_FICHIER, ORI_APPRIS)
 
 
+async def ori_deux_passes(s, question, fort, debug):
+    """Deux passages indépendants sur les notes. Renvoie ('ok', val) | ('refus', type) | None (pas d'accord / pas sûr)."""
+    nom = "fort" if fort else "léger"
+    r1 = await ori_tour(s, question, role=ORI_ROLE_NOTES, web=False, fort=fort)
+    debug.append(f"pass1:{nom} → {json.dumps(r1, ensure_ascii=False)[:260] if r1 else 'JSON illisible'}")
+    if r1 and r1.get("statut") == "refus":
+        return "refus", r1.get("type_refus") or "hors_sujet"
+    if not ori_valide(r1):
+        return None
+    r2 = await ori_tour(s, question, web=False, fort=fort, role=ORI_ROLE_NOTES + "\nTu es le VÉRIFICATEUR : refais l'analyse de zéro, de façon sceptique.")
+    debug.append(f"pass2:{nom} → {json.dumps(r2, ensure_ascii=False)[:260] if r2 else 'JSON illisible'}")
+    if r2 and r2.get("statut") == "refus":
+        return "refus", r2.get("type_refus") or "hors_sujet"
+    if ori_valide(r2) and r2["reponse"] == r1["reponse"]:
+        return "ok", r1["reponse"]
+    return None
+
+
 async def ori_repondre(s, question):
     """Renvoie ('ok', 'oui'|'non') | ('refus', type) | ('incertain', None). Lève RuntimeError si l'API est KO.
     1) les NOTES (pas de web, très peu cher) ; 2) seulement si les notes ne suffisent pas : recherche web (Transfermarkt d'abord)."""
@@ -7922,20 +7941,21 @@ async def ori_repondre(s, question):
     if not relatif and cle in ORI_CACHE:
         return "ok", ORI_CACHE[cle]
     etape = s["etape"]
-    # --- niveau 1 : notes uniquement, 2 passages indépendants qui doivent être d'accord
-    r1 = await ori_tour(s, question, role=ORI_ROLE_NOTES, web=False)
-    if r1 and r1.get("statut") == "refus":
-        return "refus", r1.get("type_refus") or "hors_sujet"
-    if ori_valide(r1):
-        r2 = await ori_tour(s, question, web=False, role=ORI_ROLE_NOTES + "\nTu es le VÉRIFICATEUR : refais l'analyse de zéro, de façon sceptique.")
-        if r2 and r2.get("statut") == "refus":
-            return "refus", r2.get("type_refus") or "hors_sujet"
-        if ori_valide(r2) and r2["reponse"] == r1["reponse"]:
+    # --- niveau 1 : notes uniquement, 2 passages indépendants qui doivent être d'accord ; modèle léger d'abord, puis modèle costaud si ça coince
+    debug = []
+    for fort in ((False, True) if ORI_IA == "gemini" else (False,)):
+        res = await ori_deux_passes(s, question, fort, debug)
+        if res and res[0] == "refus":
+            return res
+        if res and res[0] == "ok":
             if not relatif:
-                ORI_CACHE[cle] = r1["reponse"]
+                ORI_CACHE[cle] = res[1]
                 ori_ecrire(ORI_CACHE_FICHIER, ORI_CACHE)
-            return "ok", r1["reponse"]
+            return res
+        if debug and debug[-1].startswith("pass1:") and "hors_notes" in debug[-1]:
+            break                                       # la fiche ne contient pas l'info : inutile d'insister avec un autre modèle
     if etape == 1 or not ORI_WEB:
+        asyncio.ensure_future(ori_log_admin(f"🤔 Orientation — réponse incertaine (étape {etape}, {s['arbre']}) : « {question[:200]} »\n" + "\n".join(debug)[:1500]))
         return "incertain", None                      # étape 1 : la clé de correction suffit ; sinon pas de web
     # --- niveau 2 : recherche web, seulement quand les notes ne répondent pas
     w1 = await ori_tour(s, question)
