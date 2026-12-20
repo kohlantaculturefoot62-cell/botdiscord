@@ -7818,8 +7818,11 @@ def ori_fiche_texte(arbre_cle, etape):
         lignes.append("Autres informations (sources secondaires) :")
         lignes += [f"- {x}" for x in jo["autres"]]
     v = ORI_VERIFS.get(arbre_cle)
-    if v and v.get("resume"):
-        lignes += ["", "VÉRIFICATIONS COMPLÉMENTAIRES déjà faites (par recherche web) :", v["resume"][:6000]]
+    resume = (v or {}).get("resume", "")
+    i = resume.find("DOSSIER : ")
+    if i >= 0:                                         # on n'injecte JAMAIS les « écarts »/« confirmés » de la recherche web (peu fiables)
+        lignes += ["", "COMPLÉMENTS trouvés sur le web (SECONDAIRES et NON vérifiés : la RÉFÉRENCE DU JEU et la fiche Transfermarkt ci-dessus priment TOUJOURS ; "
+                   "ignore tout élément de cette liste qui les contredit) :", resume[i + len("DOSSIER : "):][:6000]]
     appris = ORI_APPRIS.get(arbre_cle, [])
     if appris:
         lignes += ["", "RÉPONSES DÉJÀ VÉRIFIÉES à d'autres questions (fiables) :"] + [f"- {x}" for x in appris[-40:]]
@@ -8383,32 +8386,11 @@ async def slash_orientation_panneau(interaction: discord.Interaction):
     await ori_remonter_panneau(s)
 
 
-async def ori_verifier_arbre(cle):
-    """Recherche approfondie (une seule fois) : les résultats alimentent les notes, donc les questions suivantes ne coûtent presque rien."""
-    systeme = ("Tu es un documentaliste football très rigoureux. Réponds par UN SEUL objet JSON, à la fin de ta réponse : "
-               "{\"confirmes\":[\"...\"],\"ecarts\":[\"...\"],\"complements\":[\"...\"]}. "
-               "« confirmes » : faits de la fiche que tu as vérifiés. « ecarts » : tout fait de la fiche qui diffère de Transfermarkt (Transfermarkt fait toujours foi ; cite ce que dit Transfermarkt). "
-               "« complements » : un DOSSIER le plus complet possible, une info par élément (au moins 25) : "
-               "JOUEUR = date et lieu de naissance, nationalité(s), taille, pied, poste principal et secondaires, parcours COMPLET (club, années, prêts, matchs/buts), sélections, palmarès, valeur marchande, retraite ou non ; "
-               "CLUBS DU STADE = pays, ville, fondation, surnoms, couleurs du maillot (domicile/extérieur), division actuelle, palmarès, stade ; "
-               "STADE = nom(s), capacité Transfermarkt, ville, ouverture, surface, altitude, clubs résidents. "
-               "Cherche D'ABORD sur Transfermarkt (recherche « transfermarkt … »), puis ailleurs. Ne note JAMAIS un fait que tu n'as pas lu dans une source.")
-    user = f"Date : {datetime.date.today().isoformat()}\n\n{ori_fiche_texte(cle, 3)}\n\nVérifie et complète le dossier du stade, des clubs et du joueur."
-    texte = await ori_llm(systeme, user, web=True, max_tokens=6000)
-    d = ori_json(texte, "confirmes") or {}
-    resume = ("CONFIRMÉ : " + " ; ".join(d.get("confirmes", [])[:15]) + "\nÉCARTS : " + (" ; ".join(d.get("ecarts", [])) or "aucun") +
-              "\nDOSSIER : " + " ; ".join(d.get("complements", [])[:50]))
-    ORI_VERIFS[cle] = {"date": datetime.date.today().isoformat(), "resume": resume, "ecarts": d.get("ecarts", [])}
-    ori_ecrire(ORI_VERIFS_FICHIER, ORI_VERIFS)
-    return d
-
-
-@bot.tree.command(name="orientation_staff", description="🧭 Orgas : suivi des épreuves d'orientation, remise à zéro, vérification des fiches")
+@bot.tree.command(name="orientation_staff", description="🧭 Orgas : suivi des épreuves d'orientation et remise à zéro d'un joueur")
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.guild_only()
 @app_commands.choices(action=[app_commands.Choice(name="📋 Statut des épreuves", value="statut"),
-                              app_commands.Choice(name="♻️ Réinitialiser les épreuves d'un joueur", value="reset"),
-                              app_commands.Choice(name="🔎 Préparer les fiches (recherche web, à faire une fois)", value="verifier")])
+                              app_commands.Choice(name="♻️ Réinitialiser les épreuves d'un joueur", value="reset")])
 @app_commands.describe(action="Ce que tu veux faire", joueur="Joueur concerné (pour la réinitialisation)")
 async def slash_orientation_staff(interaction: discord.Interaction, action: app_commands.Choice[str], joueur: discord.Member = None):
     if not is_staff(interaction.user):
@@ -8435,22 +8417,6 @@ async def slash_orientation_staff(interaction: discord.Interaction, action: app_
             ORI_SESSIONS.pop(k, None)
         ori_sauver()
         await interaction.response.send_message(f"♻️ {len(a_suppr)} épreuve(s) supprimée(s) pour {joueur.mention} : il peut relancer `/orientation`.", ephemeral=True)
-    else:
-        if not ori_cle_ok():
-            await interaction.response.send_message("⚠️ La clé API de l'IA n'est pas définie (GEMINI_API_KEY ou ANTHROPIC_API_KEY).", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        res = await asyncio.gather(*[ori_verifier_arbre(c) for c in ORIENT_ARBRES], return_exceptions=True)
-        lignes = []
-        for cle, r in zip(ORIENT_ARBRES, res):
-            nom = ORIENT_ARBRES[cle]["nom"]
-            if isinstance(r, Exception):
-                lignes.append(f"❌ **{nom}** : {r}")
-            else:
-                ec = r.get("ecarts", []) if isinstance(r, dict) else []
-                lignes.append(f"✅ **{nom}** : fiche enregistrée" + (f"\n   ⚠️ Écarts : " + " ; ".join(ec)[:350] if ec else " — aucun écart"))
-        await interaction.followup.send("🔎 **Vérification des fiches**\n" + "\n".join(lignes)[:1900], ephemeral=True)
-
 
 
 bot.run(TOKEN)
