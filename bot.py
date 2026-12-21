@@ -3232,6 +3232,8 @@ async def jeu_choisir_joueurs(interaction, titre, prefill, role_membres, minj, m
 # ==========================================================
 import time
 
+CODENAMES_MALUS_RETARD = 50         # Codenames : points retirés pour un retard (barème en centaines de points ; le Top 10 a son propre malus)
+CODENAMES_NB_TOURS = 2              # une partie de Codenames = 2 tours (chacun est espion à chaque tour, nouvelles grilles)
 JEU_MALUS_RETARD = 2            # points retirés à chaque joueur qui dépasse le temps (la partie, elle, ne passe JAMAIS à la suite sans lui)
 
 
@@ -3378,8 +3380,10 @@ def codenames_oublier(channel_id: int):
 
 class CodenamesPartie:
     """État d'une partie de Codenames FFA. Recopié dans un fichier à chaque changement : elle survit à un redémarrage du bot."""
-    def __init__(self, channel, joueurs, grilles, t_indice, t_grille, lanceur_id, blanc_continue=False):
+    def __init__(self, channel, joueurs, grilles, t_indice, t_grille, lanceur_id, blanc_continue=True):
         self.channel = channel
+        self.manche = 1                                 # tour en cours
+        self.nb_manches = 1                             # nombre de tours (CODENAMES_NB_TOURS pour une nouvelle partie)
         self.blanc_continue = blanc_continue            # option : un ⬜ ne met pas fin au tour, mais les 🟥 suivants valent 50
         self.joueurs = joueurs                          # liste de membres, dans l'ordre de jeu
         self.grilles = {m.id: g for m, g in zip(joueurs, grilles)}
@@ -3420,7 +3424,7 @@ class CodenamesPartie:
             "lanceur": self.lanceur_id, "joueurs": [m.id for m in self.joueurs],
             "grilles": {str(uid): [mots, cols] for uid, (mots, cols) in self.grilles.items()},
             "indices": {str(uid): [mot, nb] for uid, (mot, nb) in self.indices.items()},
-            "t_indice": self.t_indice, "t_grille": self.t_grille, "blanc_continue": self.blanc_continue, "phase": self.phase, "fin_indice": self.fin_indice,
+            "t_indice": self.t_indice, "t_grille": self.t_grille, "blanc_continue": self.blanc_continue, "manche": self.manche, "nb_manches": self.nb_manches, "phase": self.phase, "fin_indice": self.fin_indice,
             "panel_id": self.panel_id, "espions": self.espions, "rang": self.rang, "retards_indice": sorted(self.retards_indice),
             "totaux": {str(uid): pts for uid, pts in self.totaux.items()}, "tour": tour,
         }
@@ -3433,6 +3437,7 @@ class CodenamesPartie:
     @classmethod
     def depuis_dict(cls, channel, joueurs, d):
         p = cls(channel, joueurs, [d["grilles"][str(m.id)] for m in joueurs], d["t_indice"], d["t_grille"], d["lanceur"], d.get("blanc_continue", False))
+        p.manche, p.nb_manches = d.get("manche", 1), d.get("nb_manches", 1)
         p.indices = {int(uid): (v[0], v[1]) for uid, v in d["indices"].items()}
         p.phase, p.fin_indice, p.panel_id = d["phase"], d["fin_indice"], d.get("panel_id")
         p.espions, p.rang = list(d["espions"]), d["rang"]
@@ -3727,11 +3732,11 @@ class CodenamesGrilleView(View):
         o, b, n = e.compte("O"), e.compte("B"), e.compte("N")
         entete = (f"🎯 Grille de **{self.tour.espion.display_name}** — indice : **{t.indice.upper()} — {t.nombre}**\n"
                   f"Trouve **{t.nombre}** mot(s) 🟥. Chaque clic est révélé **uniquement à toi**.\n"
-                  f"🟥 {o}/{t.nombre} · ⬜ {b}{'' if t.partie.blanc_continue else '/2'} · ⬛ {n}/1")
+                  f"🟥 {o}/{t.nombre} · ⬜ {b}/2 · ⬛ {n}/1")
         if e.fini:
             return entete + f"\n\n🏁 **Ton tour est terminé** — {e.raison}"
         if t.partie.blanc_continue and b >= 1:
-            return entete + "\n\n⚠️ Un mot blanc ! Ton tour continue, mais les 🟥 que tu trouves **à partir de maintenant ne valent plus que 50 pts** (au lieu de 100). Attention : **deux ⬜ d'affilée** et ton tour s'arrête."
+            return entete + "\n\n⚠️ Un mot blanc ! Ton tour continue, mais les 🟥 que tu trouves **à partir de maintenant ne valent plus que 50 pts** (au lieu de 100). Attention : un **deuxième ⬜** (pas forcément d'affilée) et ton tour s'arrête."
         if b == 1 and not t.partie.blanc_continue:
             return entete + "\n\n⚠️ Un mot blanc ! C'est ta **seconde chance** : un deuxième blanc et ton tour s'arrête."
         return entete
@@ -3750,10 +3755,8 @@ class CodenamesGrilleView(View):
             e.fini, e.raison = True, "tu as trouvé tous les mots demandés ✅"
         elif e.compte("N") >= 1:
             e.fini, e.raison = True, "mot noir ⬛"
-        elif e.compte("B") >= 2 and not t.partie.blanc_continue:
+        elif e.compte("B") >= 2:
             e.fini, e.raison = True, "deux mots blancs ⬜"
-        elif t.partie.blanc_continue and list(e.revele.values())[-2:] == ["B", "B"]:
-            e.fini, e.raison = True, "deux mots blancs ⬜ d'affilée"
         self.construire()
         t.sauver()
         await interaction.response.edit_message(content=self.texte(), view=self)
@@ -3819,7 +3822,7 @@ def codenames_resultat_embed(tour, resultats, score_espion, rang, total):
     embed.add_field(name="Espion", value=f"{tour.espion.display_name} : **{score_espion}** pt(s)", inline=False)
     en_retard = [m.display_name for m in tour.agents if m.id in tour.retards]
     if en_retard:
-        embed.add_field(name="⏰ Hors délai", value=f"{', '.join(en_retard)} : **−{JEU_MALUS_RETARD} pts** de malus chacun", inline=False)
+        embed.add_field(name="⏰ Hors délai", value=f"{', '.join(en_retard)} : **−{CODENAMES_MALUS_RETARD} pts** de malus chacun", inline=False)
     return embed
 
 
@@ -3851,7 +3854,7 @@ async def codenames_jouer_grille(partie, espion, rang, total):
             f"Indice : **{indice.upper()} — {nombre}**\n"
             f"{pings}\n"
             f"Agents : cliquez sur **Jouer cette grille**, la grille s'ouvre **en privé**. "
-            f"Vous avez **{partie.t_grille} min** (passé ce délai : **−{JEU_MALUS_RETARD} pts**, et on vous attend quand même).",
+            f"Vous avez **{partie.t_grille} min** (passé ce délai : **−{CODENAMES_MALUS_RETARD} pts**, et on vous attend quand même).",
             view=CodenamesJouerView())
         tour.jouer_id = msg.id
     else:
@@ -3869,16 +3872,16 @@ async def codenames_jouer_grille(partie, espion, rang, total):
 
     async def avertir(liste):
         await partie.channel.send(f"⏰ **Plus qu'1 minute** sur la grille de {espion.display_name} : {noms(liste)}\n"
-                                  f"Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus.")
+                                  f"Passé ce délai : **−{CODENAMES_MALUS_RETARD} pts** de malus.")
 
     async def penaliser(liste):
         neufs = [m for m in liste if m.id not in tour.retards]
         for m in neufs:
             tour.retards.add(m.id)
-            partie.totaux[m.id] = partie.totaux.get(m.id, 0) - JEU_MALUS_RETARD
+            partie.totaux[m.id] = partie.totaux.get(m.id, 0) - CODENAMES_MALUS_RETARD
         partie.sauver()
         if neufs:
-            await partie.channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {noms(neufs)}.\n"
+            await partie.channel.send(f"⏰ **Temps écoulé !** Malus de **−{CODENAMES_MALUS_RETARD} pts** pour {noms(neufs)}.\n"
                                       f"On ne passe pas à la suite : la partie vous attend, finissez votre grille (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
 
     async def relancer(liste):
@@ -3912,60 +3915,90 @@ async def codenames_derouler(partie, reprise=False):
     joueurs = partie.joueurs
     pings = " ".join(m.mention for m in joueurs)
 
-    if partie.phase == "indices":
-        if reprise:
-            partie.fin_indice = max(partie.fin_indice, time.time() + CODENAMES_REPRISE_MIN)
-            partie.sauver()
-        partie.ouvert = True
-        if len(partie.indices) >= len(joueurs):
-            partie.tous.set()
-
-        def manquants():
-            return [m for m in joueurs if m.id not in partie.indices]
-
-        def noms(liste):
-            return " ".join(m.mention for m in liste)
-
-        async def avertir(liste):
-            await channel.send(f"⏰ **Plus qu'1 minute** pour envoyer ton indice : {noms(liste)}\n"
-                               f"Passé ce délai : **−{JEU_MALUS_RETARD} pts** de malus.")
-
-        async def penaliser(liste):
-            neufs = [m for m in liste if m.id not in partie.retards_indice]
-            for m in neufs:
-                partie.retards_indice.add(m.id)
-                partie.totaux[m.id] = partie.totaux.get(m.id, 0) - JEU_MALUS_RETARD
-            partie.sauver()
-            if neufs:
-                await channel.send(f"⏰ **Temps écoulé !** Malus de **−{JEU_MALUS_RETARD} pts** pour {noms(neufs)} qui n'ont pas envoyé leur indice.\n"
-                                   f"On ne passe pas à la suite : la partie attend tous les indices (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
-
-        async def relancer(liste):
-            await channel.send(f"⌛ On attend toujours l'indice de {noms(liste)}.")
-
-        await jeu_attendre_strict(partie.tous, partie.fin_indice, CODENAMES_UNITE, manquants, avertir, penaliser, relancer)
-        partie.ouvert = False
-        try:
-            if partie.panel is not None:
-                await partie.panel.edit(content=partie.texte_panel(), view=None)
-        except discord.HTTPException:
-            pass
-
-        espions = [m for m in joueurs if m.id in partie.indices]
-        partie.espions = [m.id for m in espions]
-        partie.phase, partie.rang = "jeu", 0
-        partie.sauver()
-        await channel.send(f"🎬 **C'est parti, on commence à jouer !** {len(espions)} grille(s) à jouer.\n{pings}")
-
-    # --- phase 2 : les grilles une par une ---
     par_id = {m.id: m for m in joueurs}
-    total = len(partie.espions)
-    premiere = True
-    while partie.rang < total:
-        if not (reprise and premiere and partie.tour_sauve):
+    while True:
+        if partie.phase == "indices":
+            if reprise:
+                partie.fin_indice = max(partie.fin_indice, time.time() + CODENAMES_REPRISE_MIN)
+                partie.sauver()
+            partie.ouvert = True
+            if len(partie.indices) >= len(joueurs):
+                partie.tous.set()
+
+            def manquants():
+                return [m for m in joueurs if m.id not in partie.indices]
+
+            def noms(liste):
+                return " ".join(m.mention for m in liste)
+
+            async def avertir(liste):
+                await channel.send(f"⏰ **Plus qu'1 minute** pour envoyer ton indice : {noms(liste)}\n"
+                                   f"Passé ce délai : **−{CODENAMES_MALUS_RETARD} pts** de malus.")
+
+            async def penaliser(liste):
+                neufs = [m for m in liste if m.id not in partie.retards_indice]
+                for m in neufs:
+                    partie.retards_indice.add(m.id)
+                    partie.totaux[m.id] = partie.totaux.get(m.id, 0) - CODENAMES_MALUS_RETARD
+                partie.sauver()
+                if neufs:
+                    await channel.send(f"⏰ **Temps écoulé !** Malus de **−{CODENAMES_MALUS_RETARD} pts** pour {noms(neufs)} qui n'ont pas envoyé leur indice.\n"
+                                       f"On ne passe pas à la suite : la partie attend tous les indices (`/arreter_jeu` pour un orga si quelqu'un a disparu).")
+
+            async def relancer(liste):
+                await channel.send(f"⌛ On attend toujours l'indice de {noms(liste)}.")
+
+            await jeu_attendre_strict(partie.tous, partie.fin_indice, CODENAMES_UNITE, manquants, avertir, penaliser, relancer)
+            partie.ouvert = False
+            try:
+                if partie.panel is not None:
+                    await partie.panel.edit(content=partie.texte_panel(), view=None)
+            except discord.HTTPException:
+                pass
+
+            espions = [m for m in joueurs if m.id in partie.indices]
+            partie.espions = [m.id for m in espions]
+            partie.phase, partie.rang = "jeu", 0
+            partie.sauver()
+            await channel.send(f"🎬 **Tour {partie.manche}/{partie.nb_manches} — c'est parti, on commence à jouer !** {len(espions)} grille(s) à jouer.\n{pings}")
+
+        # --- phase 2 : les grilles une par une ---
+        total = len(partie.espions)
+        premiere = True
+        while partie.rang < total:
+            if not (reprise and premiere and partie.tour_sauve):
+                await asyncio.sleep(3)
+            premiere = False
+            await codenames_jouer_grille(partie, par_id[partie.espions[partie.rang]], partie.rang + 1, total)
+
+        if partie.manche < partie.nb_manches:                     # un autre tour : classement provisoire puis nouvelles grilles
+            medailles_t = ["🥇", "🥈", "🥉"]
+            prov = sorted(partie.totaux.items(), key=lambda x: x[1], reverse=True)
+            lignes_t = [f"{medailles_t[i] if i < 3 else '▫️'} {par_id[uid].mention} — **{pts}** pt(s)" for i, (uid, pts) in enumerate(prov)]
+            await channel.send(embed=discord.Embed(title=f"🏁 Fin du tour {partie.manche}/{partie.nb_manches} — classement provisoire",
+                                                   description="\n".join(lignes_t), color=discord.Color.orange()))
             await asyncio.sleep(3)
-        premiere = False
-        await codenames_jouer_grille(partie, par_id[partie.espions[partie.rang]], partie.rang + 1, total)
+            partie.manche += 1
+            nouvelles = codenames_tirer_grilles(len(joueurs))
+            partie.grilles = {m.id: gr for m, gr in zip(joueurs, nouvelles)}
+            partie.indices, partie.espions, partie.rang = {}, [], 0
+            partie.phase, partie.tour, partie.tour_sauve = "indices", None, None
+            partie.retards_indice = set()
+            partie.tous = asyncio.Event()
+            partie.verrou = set()
+            partie.ouvert = True
+            partie.fin_indice = time.time() + partie.t_indice * CODENAMES_UNITE
+            partie.panel = await channel.send(
+                f"⚽🕵️ **CODENAMES FOOT — tour {partie.manche}/{partie.nb_manches}**\n{pings}\n\n"
+                "🆕 **Nouvelles grilles !** Même principe : **Ma grille** pour voir la tienne, puis **Envoyer mon indice** (un mot + un nombre, définitif).\n"
+                f"⏳ **{partie.t_indice} min** pour envoyer ton indice · **{partie.t_grille} min** par grille pour les agents.\n"
+                f"⏰ Retard : **−{CODENAMES_MALUS_RETARD} pts** (la partie t'attend toujours).\n\n" + partie.texte_panel(),
+                view=CodenamesPanel())
+            partie.panel_id = partie.panel.id
+            partie.sauver()
+            reprise = False
+            continue
+        break
 
     # --- classement final ---
     medailles = ["🥇", "🥈", "🥉"]
@@ -3973,7 +4006,7 @@ async def codenames_derouler(partie, reprise=False):
     lignes = [f"{medailles[i] if i < 3 else '▫️'} {par_id[uid].mention} — **{pts}** pt(s)" for i, (uid, pts) in enumerate(classement)]
     await channel.send(embed=discord.Embed(
         title="🏆 Classement final — Codenames foot",
-        description="Total = score d'espion + scores d'agent sur les grilles des autres.\n\n" + "\n".join(lignes),
+        description=f"Total des **{partie.nb_manches} tour(s)** = score d'espion + scores d'agent sur les grilles des autres.\n\n" + "\n".join(lignes),
         color=discord.Color.gold()))
     codenames_oublier(channel.id)
 
@@ -4045,14 +4078,14 @@ async def codenames_reprendre(bot_instance):
     role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic",
     temps_indice="Minutes laissées à chaque espion pour envoyer son indice (défaut : 5)",
     temps_grille="Minutes laissées aux agents pour jouer chaque grille (défaut : 2)",
-    blanc_continue="Option : un ⬜ ne finit pas le tour, mais les 🟥 suivants ne valent que 50 pts"
+    blanc_continue="Règle : un ⬜ ne finit pas le tour, mais les 🟥 trouvés ensuite ne valent que 50 pts (activée par défaut)"
 )
 async def slash_codenames(
     interaction: discord.Interaction,
     role: discord.Role = None,
     temps_indice: app_commands.Range[int, 1, 30] = 5,
     temps_grille: app_commands.Range[int, 1, 15] = 2,
-    blanc_continue: bool = False
+    blanc_continue: bool = True
 ):
     # Commande réservée aux orgas : aux autres on ne dévoile rien.
     if not is_staff(interaction.user):
@@ -4074,6 +4107,7 @@ async def slash_codenames(
         random.shuffle(joueurs)
         grilles = codenames_tirer_grilles(len(joueurs))
         partie = CodenamesPartie(channel, joueurs, grilles, temps_indice, temps_grille, interaction.user.id, blanc_continue)
+        partie.nb_manches = CODENAMES_NB_TOURS
         partie.fin_indice = time.time() + temps_indice * CODENAMES_UNITE
         CODENAMES_PARTIES[channel.id] = partie
 
@@ -4082,6 +4116,7 @@ async def slash_codenames(
             f"⚽🕵️ **CODENAMES FOOT — chacun pour soi**\n"
             f"{' '.join(m.mention for m in joueurs)}\n\n"
             "Chaque joueur a **sa propre grille** de 16 mots de foot : **8 🟥** à faire deviner, **5 ⬜** blancs, **3 ⬛** noirs.\n"
+            f"🔁 La partie se joue en **{CODENAMES_NB_TOURS} tours** : à chaque tour, chacun est espion sur une **nouvelle grille**. Les points s'additionnent.\n"
             "1️⃣ Clique sur **Ma grille** pour la voir (toi seul), puis sur **Envoyer mon indice** : "
             "**un seul mot + un nombre** (comme au Codenames : pas un mot de la grille ni une partie d'un mot de la grille). "
             "L'indice est **définitif**.\n"
@@ -4089,10 +4124,10 @@ async def slash_codenames(
             f"{ordre}\n"
             "3️⃣ Sur la grille des autres, tu joues **seul et en privé** : un mot cliqué est révélé tout de suite, rien qu'à toi. "
             "N'importe quel mot 🟥 compte. Ton tour s'arrête quand tu as trouvé le **nombre** de 🟥 de l'indice, "
-            + ("au **1er ⬛** ou au **2e ⬜ d'affilée**, et tu ne peux **pas t'arrêter tout seul**. Un **⬜ seul ne met pas fin au tour**, mais les 🟥 trouvés **après** un ⬜ ne valent que **50 pts** au lieu de 100.\n"
+            + ("au **1er ⬛** ou au **2e ⬜** (pas forcément d'affilée), et tu ne peux **pas t'arrêter tout seul**. Un **⬜ seul ne met pas fin au tour**, mais les 🟥 trouvés **après** un ⬜ ne valent que **50 pts** au lieu de 100.\n"
                if blanc_continue else "au **2e ⬜** (le 1er est une seconde chance) ou au **1er ⬛**.\n")
             + f"⏳ **{temps_indice} min** pour envoyer ton indice · **{temps_grille} min** par grille pour les agents.\n"
-            + f"⏰ Passé le temps, la partie **n'avance jamais sans toi** : chaque retardataire prend **−{JEU_MALUS_RETARD} pts** de malus (prévenu 1 min avant) et on l'attend.\n\n"
+            + f"⏰ Passé le temps, la partie **n'avance jamais sans toi** : chaque retardataire prend **−{CODENAMES_MALUS_RETARD} pts** de malus (prévenu 1 min avant) et on l'attend.\n\n"
             + partie.texte_panel(),
             view=CodenamesPanel())
         partie.panel_id = partie.panel.id
@@ -6404,6 +6439,9 @@ def poteau_verifier(joueurs, classement):
         if uid not in vivants:
             nom = next((j["nom"] for j in joueurs if j["id"] == uid), None)
             return (f"**{nom}** est déjà tombé à l'eau 💦." if nom else "Un des joueurs du classement n'est pas dans la partie des poteaux.")
+    if len(classement) != len(vivants):
+        restants = ", ".join(j["nom"] for j in vivants.values())
+        return f"Il reste **{len(vivants)}** candidats sur leur poteau ({restants}) : le classement doit tous les contenir."
     return None
 
 
@@ -6484,7 +6522,7 @@ def poteau_png(joueurs, avatars, titre="LES POTEAUX"):
     """joueurs : [{"id","nom","h"}] ; avatars : {id: octets|None}. Renvoie les octets d'un PNG."""
     vivants = [j for j in joueurs if j["h"] > 0]
     tombes = [j for j in joueurs if j["h"] <= 0]
-    col_w, par_ligne = 150, 8
+    col_w, par_ligne = (230 if len(vivants) <= 4 else 150), 8
     cols = max(1, min(par_ligne, len(vivants)))
     lignes = max(1, math.ceil(len(vivants) / par_ligne))
     haut_poteau = POTEAU_DEPART * POTEAU_PX
@@ -6657,7 +6695,7 @@ async def slash_poteau(interaction: discord.Interaction, role: discord.Role = No
         await poteau_envoyer_tableau(interaction.followup, interaction.guild, jeu, "🪵 **Les poteaux en ce moment**")
         return
     role_membres = [m for m in (role.members if role else []) if not m.bot]
-    joueurs = await jeu_choisir_joueurs(interaction, "🪵 **Poteaux** — choisis les **candidats**", list(role_membres), role_membres, 2, None)
+    joueurs = await jeu_choisir_joueurs(interaction, "🪵 **Poteaux** — choisis les **3 candidats**", list(role_membres), role_membres, 3, 3)
     if joueurs is None:
         return
     jeu = {"joueurs": [{"id": m.id, "nom": m.display_name, "h": POTEAU_DEPART} for m in joueurs], "hist": []}
