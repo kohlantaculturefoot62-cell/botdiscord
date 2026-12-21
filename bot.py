@@ -6042,14 +6042,15 @@ class BJPartie:
         self.manches = []                    # manches terminées
         self.n = 0                           # numéro de la manche en cours (0, 1, 2)
         self.phase = "champ"                 # "champ" : choix du championnat · "tour" : les joueurs décident
-        self.cle = None                      # championnat de la manche en cours
+        self.champ = None                    # championnat de la PARTIE (choisi une seule fois, les 3 manches se jouent dessus)
+        self.cle = None                      # championnat de la manche en cours (= self.champ)
         self.mains = None                    # cartes de chaque joueur : [[nom, buts], …]
         self.ordre = None                    # ordre de passage (indices des joueurs)
         self.k = 0                           # position dans l'ordre de passage
 
     def vers_dict(self):
         return {"joueurs": [j.id for j in self.joueurs], "lanceur": self.lanceur, "n": self.n, "phase": self.phase,
-                "cle": self.cle, "mains": self.mains, "ordre": self.ordre, "k": self.k,
+                "champ": self.champ, "cle": self.cle, "mains": self.mains, "ordre": self.ordre, "k": self.k,
                 "manches": [{"totaux": m["totaux"], "cible": m["cible"], "rangs": m["rangs"], "points": [str(p) for p in m["points"]]}
                             for m in self.manches]}
 
@@ -6062,6 +6063,7 @@ class BJPartie:
     def depuis_dict(cls, channel, joueurs, d):
         p = cls(channel, joueurs, d["lanceur"])
         p.n, p.phase, p.cle, p.ordre, p.k = d["n"], d["phase"], d.get("cle"), d.get("ordre"), d.get("k", 0)
+        p.champ = d.get("champ") or d.get("cle")
         p.mains = [[(c, b) for c, b in m] for m in d["mains"]] if d.get("mains") else None
         p.manches = [{"totaux": m["totaux"], "cible": m["cible"], "rangs": m["rangs"], "points": [Fraction(x) for x in m["points"]]}
                      for m in d["manches"]]
@@ -6165,7 +6167,7 @@ async def bj_attendre(view):
 
 async def bj_choisir_champ(partie, n):
     vue = BJChampView(partie)
-    msg = await partie.channel.send(f"🃏 **Manche {n + 1}/{BJ_NB_MANCHES}** — 🎬 **Orga**, choisis le championnat :", view=vue)
+    msg = await partie.channel.send(f"🃏 🎬 **Orga**, choisis le championnat : les **{BJ_NB_MANCHES} manches** se joueront dessus.", view=vue)
     ok = await bj_attendre(vue)
     if not ok:
         try:
@@ -6204,9 +6206,12 @@ async def bj_derouler(partie):
     while partie.n < BJ_NB_MANCHES:
         n = partie.n
         if partie.phase == "champ":
-            cle = await bj_choisir_champ(partie, n)
-            if cle is None:
-                return await bj_arreter(partie)
+            if partie.champ is None:                             # le championnat se choisit UNE fois, pour les 3 manches
+                partie.champ = await bj_choisir_champ(partie, n)
+                if partie.champ is None:
+                    return await bj_arreter(partie)
+                partie.sauver()
+            cle = partie.champ
             partie.cle = cle
             cartes = BJ_CHAMPIONNATS[cle][2]
             paquet = BJPaquet(cartes)
@@ -6332,7 +6337,7 @@ async def slash_blackjack(interaction: discord.Interaction, role: discord.Role =
             "• Objectif : s'approcher de **31** buts (Ligue 1, Premier League) ou **41** (Liga) **sans dépasser**.\n"
             "• Chacun reçoit 2 cartes, puis décide à tour de rôle de tirer ou de s'arrêter (l'orga tire pour lui).\n"
             "• Manche : 🥇 **3 pts** · 🥈 **1 pt** · 🥉 **0 pt**. Si on dépasse, on passe derrière ceux qui ne dépassent pas (le plus petit total d'abord). Égalité : les points sont partagés.\n"
-            f"• **{BJ_NB_MANCHES} manches**, un joueur différent commence à chaque fois.",
+            f"• **{BJ_NB_MANCHES} manches** sur le **même championnat**, un joueur différent commence à chaque fois.",
             allowed_mentions=discord.AllowedMentions(users=True))
         await bj_derouler(partie)
     finally:
