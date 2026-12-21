@@ -5297,13 +5297,10 @@ def top10_lettre(i: int) -> str:
 
 
 def top10_meneurs(eligibles: list) -> list:
-    """Chaque meneur possible mène exactement 2 fois : deux tirages complets, sans même meneur deux manches de suite."""
-    a = list(eligibles); random.shuffle(a)
-    for _ in range(100):
-        b = list(eligibles); random.shuffle(b)
-        if len(eligibles) < 2 or b[0] != a[-1]:
-            return a + b
-    return a + b
+    """Chaque meneur possible mène exactement 1 fois, dans un ordre tiré au sort (donc jamais deux manches de suite)."""
+    a = list(eligibles)
+    random.shuffle(a)
+    return a
 
 
 # ---------- sauvegarde ----------
@@ -5922,7 +5919,7 @@ async def slash_top10(
             f"(sans écrire le chiffre). Le **meneur** de la manche **note ensuite chaque phrase des autres de 1 à 10** (anonymes).\n"
             f"• Les autres : selon l'écart entre la note du meneur et ton vrai nombre : 🎯 **+10 pts** si c'est exact · **+5** à 1 d'écart · **0** à 2 · **−5** à 3 · **−10** à 4 ou plus.\n"
             f"• Le meneur : **2 × la moyenne** des points que ses notes ont rapportés aux joueurs.\n"
-            f"👑 Chaque joueur qui peut être meneur le sera **exactement 2 fois** : **{len(meneurs)} manches** au total.\n"
+            f"👑 Chaque joueur qui peut être meneur le sera **exactement 1 fois** : **{len(meneurs)} manches** au total.\n"
             f"⏳ {temps_phrase} min pour écrire · {temps_notation} min pour noter.\n"
             f"⏰ Passé le temps, **la manche n'est jamais annulée** : chaque retardataire prend **−{JEU_MALUS_RETARD} pts** (prévenu 1 min avant) et on l'attend.")
         partie.sauver()
