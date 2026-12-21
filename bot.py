@@ -6349,6 +6349,393 @@ async def slash_blackjack(interaction: discord.Interaction, role: discord.Role =
 
 
 # ==========================================================
+# 🪵 POTEAUX (orgas) — chaque candidat sur un poteau de 8 cm ; le classement de chaque mini-jeu le raccourcit ; à 0 cm : PLOUF
+# ==========================================================
+import math
+
+POTEAU_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "poteau_parties.json")
+POTEAU_DEPART = 8                                   # cm
+POTEAU_PERTES = {3: [0, 1, 2], 2: [0, 2]}           # 1er / 2e / 3e (à 3 joueurs) ; 1er / 2e (à 2 joueurs)
+POTEAU_PX = 25                                      # pixels par cm
+POTEAU_HIST_MAX = 30
+
+
+def poteau_charger_tout() -> dict:
+    try:
+        with open(POTEAU_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def poteau_ecrire_tout(data: dict):
+    try:
+        tmp = POTEAU_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, POTEAU_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de sauvegarder les poteaux : {e}")
+
+
+def poteau_appliquer(joueurs, classement):
+    """joueurs : liste de dicts {"id","nom","h"} (h = hauteur en cm, 0 = tombé). classement : liste d'ids (1er, 2e[, 3e]).
+    Modifie `joueurs`. Renvoie [(joueur, avant, apres, perte)] dans l'ordre du classement."""
+    pertes = POTEAU_PERTES[len(classement)]
+    par_id = {j["id"]: j for j in joueurs}
+    res = []
+    for pos, uid in enumerate(classement):
+        j = par_id[uid]
+        avant = j["h"]
+        j["h"] = max(0, avant - pertes[pos])
+        res.append((j, avant, j["h"], pertes[pos]))
+    return res
+
+
+def poteau_verifier(joueurs, classement):
+    """Renvoie un message d'erreur (str) ou None si le classement est valide."""
+    if len(classement) not in POTEAU_PERTES:
+        return "Il faut le classement de **2 ou 3** joueurs."
+    if len(set(classement)) != len(classement):
+        return "Le même joueur apparaît deux fois dans le classement."
+    vivants = {j["id"]: j for j in joueurs if j["h"] > 0}
+    for uid in classement:
+        if uid not in vivants:
+            nom = next((j["nom"] for j in joueurs if j["id"] == uid), None)
+            return (f"**{nom}** est déjà tombé à l'eau 💦." if nom else "Un des joueurs du classement n'est pas dans la partie des poteaux.")
+    return None
+
+
+# ---------- dessin ----------
+_poteau_avatars = {}
+
+
+def poteau_couleur_id(uid):
+    r = random.Random(int(uid) % 100000)
+    return (r.randint(60, 200), r.randint(60, 200), r.randint(60, 200))
+
+
+def poteau_avatar_rond(octets, nom, uid, taille=64):
+    """Avatar rond (RGBA). Sans image : pastille de couleur avec l'initiale."""
+    base = None
+    if octets:
+        try:
+            base = Image.open(io.BytesIO(octets)).convert("RGBA").resize((taille, taille), Image.LANCZOS)
+        except Exception:
+            base = None
+    if base is None:
+        base = Image.new("RGBA", (taille, taille), poteau_couleur_id(uid) + (255,))
+        d = ImageDraw.Draw(base)
+        d.text((taille / 2, taille / 2), (nom or "?")[:1].upper(), font=sqt_police(taille * 0.5), fill=(255, 255, 255), anchor="mm")
+    masque = Image.new("L", (taille * 4, taille * 4), 0)
+    ImageDraw.Draw(masque).ellipse((0, 0, taille * 4 - 1, taille * 4 - 1), fill=255)
+    masque = masque.resize((taille, taille), Image.LANCZOS)
+    rond = Image.new("RGBA", (taille + 6, taille + 6), (0, 0, 0, 0))
+    ImageDraw.Draw(rond).ellipse((0, 0, taille + 5, taille + 5), fill=(255, 255, 255, 255))
+    rond.paste(base, (3, 3), masque)
+    return rond
+
+
+def poteau_ciel(w, h, haut=(120, 200, 250), bas=(215, 242, 255)):
+    img = Image.new("RGB", (w, h))
+    d = ImageDraw.Draw(img)
+    for y in range(h):
+        t = y / max(1, h - 1)
+        d.line((0, y, w, y), fill=tuple(int(haut[k] + (bas[k] - haut[k]) * t) for k in range(3)))
+    return img
+
+
+def poteau_dessiner_poteau(d, cx, y_haut, y_eau, largeur=40):
+    """Poteau en bois : du sommet (y_haut) jusqu'à l'eau (y_eau)."""
+    x0, x1 = cx - largeur // 2, cx + largeur // 2
+    d.rectangle((x0, y_haut, x1, y_eau), fill=(160, 104, 56))
+    d.rectangle((x0, y_haut, x0 + 7, y_eau), fill=(190, 130, 76))
+    d.rectangle((x1 - 8, y_haut, x1, y_eau), fill=(122, 76, 38))
+    for y in range(y_haut + 12, y_eau, 14):
+        d.line((x0, y, x1, y), fill=(110, 68, 34), width=1)
+    d.ellipse((x0, y_haut - 6, x1, y_haut + 6), fill=(205, 150, 92), outline=(110, 68, 34))
+
+
+def poteau_eau(taille, y_eau, phase=0.0, alpha=165):
+    """Couche d'eau translucide (avec une surface qui ondule) à superposer."""
+    w, h = taille
+    calque = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(calque)
+    pts = [(x, y_eau + 3 * math.sin(x / 22 + phase)) for x in range(0, w + 10, 10)]
+    d.polygon(pts + [(w, h), (0, h)], fill=(28, 120, 205, alpha))
+    d.line(pts, fill=(200, 235, 255, 230), width=2)
+    return calque
+
+
+def poteau_tronquer(d, texte, police, largeur):
+    if d.textlength(texte, font=police) <= largeur:
+        return texte
+    while len(texte) > 1 and d.textlength(texte + "…", font=police) > largeur:
+        texte = texte[:-1]
+    return texte + "…"
+
+
+def poteau_couleur_h(h):
+    return (231, 76, 60) if h <= 2 else (243, 156, 18) if h <= 4 else (46, 204, 113)
+
+
+def poteau_png(joueurs, avatars, titre="LES POTEAUX"):
+    """joueurs : [{"id","nom","h"}] ; avatars : {id: octets|None}. Renvoie les octets d'un PNG."""
+    vivants = [j for j in joueurs if j["h"] > 0]
+    tombes = [j for j in joueurs if j["h"] <= 0]
+    col_w, par_ligne = 150, 8
+    cols = max(1, min(par_ligne, len(vivants)))
+    lignes = max(1, math.ceil(len(vivants) / par_ligne))
+    haut_poteau = POTEAU_DEPART * POTEAU_PX
+    ligne_h = 66 + 36 + haut_poteau + 82               # avatar + marge + poteau max + eau
+    en_tete, pied = 64, (44 if tombes else 14)
+    W, H = max(cols * col_w, 460), en_tete + lignes * ligne_h + pied
+    img = poteau_ciel(W, H).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    d.text((W / 2, 32), f"🪵 {titre}" if False else titre, font=sqt_police(30), fill=(30, 60, 100), anchor="mm")
+    police_nom, police_cm = sqt_police(17), sqt_police(16)
+    for k, j in enumerate(vivants):
+        r, c = divmod(k, par_ligne)
+        n_ligne = min(par_ligne, len(vivants) - r * par_ligne)
+        x0 = (W - n_ligne * col_w) / 2                        # ligne centrée
+        cx = int(x0 + c * col_w + col_w / 2)
+        y_ligne = en_tete + r * ligne_h
+        y_eau = y_ligne + 66 + 36 + haut_poteau
+        y_haut = y_eau - j["h"] * POTEAU_PX
+        poteau_dessiner_poteau(d, cx, y_haut, y_eau)
+        av = _poteau_avatar_rond_cache(j, avatars.get(j["id"]))
+        img.alpha_composite(av, (cx - av.width // 2, y_haut - av.height - 4))
+    # l'eau passe devant le pied de chaque poteau, puis les noms
+    for r in range(lignes):
+        y_eau = en_tete + r * ligne_h + 66 + 36 + haut_poteau
+        bande = poteau_eau((W, y_eau + 82), y_eau, phase=r).crop((0, y_eau - 4, W, y_eau + 82))
+        img.alpha_composite(bande, (0, y_eau - 4))
+    d = ImageDraw.Draw(img)
+    for k, j in enumerate(vivants):
+        r, c = divmod(k, par_ligne)
+        n_ligne = min(par_ligne, len(vivants) - r * par_ligne)
+        cx = int((W - n_ligne * col_w) / 2 + c * col_w + col_w / 2)
+        y_eau = en_tete + r * ligne_h + 66 + 36 + haut_poteau
+        d.text((cx, y_eau + 26), poteau_tronquer(d, j["nom"], police_nom, col_w - 10), font=police_nom, fill=(255, 255, 255), anchor="mm")
+        cm = f"{j['h']} cm"
+        lw = d.textlength(cm, font=police_cm) + 22
+        d.rounded_rectangle((cx - lw / 2, y_eau + 44, cx + lw / 2, y_eau + 68), 12, fill=poteau_couleur_h(j["h"]))
+        d.text((cx, y_eau + 56), cm, font=police_cm, fill=(255, 255, 255), anchor="mm")
+    if tombes:
+        txt = "💦 Tombés : " + ", ".join(j["nom"] for j in tombes)
+        txt = "Tombés à l'eau : " + ", ".join(j["nom"] for j in tombes)
+        d.text((W / 2, H - 22), poteau_tronquer(d, txt, sqt_police(16), W - 30), font=sqt_police(16), fill=(60, 60, 80), anchor="mm")
+    sortie = io.BytesIO()
+    img.convert("RGB").save(sortie, format="PNG")
+    return sortie.getvalue()
+
+
+def _poteau_avatar_rond_cache(j, octets):
+    cle = (j["id"], len(octets) if octets else 0)
+    if cle not in _poteau_avatars:
+        if len(_poteau_avatars) > 200:
+            _poteau_avatars.clear()
+        _poteau_avatars[cle] = poteau_avatar_rond(octets, j["nom"], j["id"])
+    return _poteau_avatars[cle]
+
+
+def poteau_gif_plouf(joueur, octets, h_avant):
+    """Petite animation : le candidat vacille, tombe de son poteau et fait PLOUF dans l'eau. Renvoie les octets d'un GIF."""
+    W, H, Y_EAU = 420, 400, 300
+    av = _poteau_avatar_rond_cache(joueur, octets)
+    cx = W // 2
+    haut_p = Y_EAU - max(1, h_avant) * POTEAU_PX
+    y_perch = haut_p - av.height // 2 - 4
+    rnd = random.Random(int(joueur["id"]) % 99991)
+    gouttes = [(rnd.uniform(-5.5, 5.5), rnd.uniform(-15, -7), rnd.randint(3, 6)) for _ in range(22)]
+    ciel = poteau_ciel(W, H).convert("RGBA")
+    police_t, police_p = sqt_police(24), sqt_police(46)
+    nom = poteau_tronquer(ImageDraw.Draw(ciel), joueur["nom"], police_t, W - 40)
+    cadres = []
+
+    def cadre(i, av_pos=None, av_ang=0, av_visible=True, t_splash=None):
+        img = ciel.copy()
+        d = ImageDraw.Draw(img)
+        poteau_dessiner_poteau(d, cx, haut_p, Y_EAU)
+        if av_visible and av_pos:
+            a = av.rotate(av_ang, resample=Image.BICUBIC, expand=True)
+            img.alpha_composite(a, (int(av_pos[0] - a.width / 2), int(av_pos[1] - a.height / 2)))
+        if t_splash is not None:
+            # colonne d'eau
+            haut = 70 * math.sin(min(1.0, t_splash / 5) * math.pi / 2) * (1 - max(0.0, (t_splash - 4) / 8))
+            if haut > 2:
+                d.ellipse((cx - 16, Y_EAU - haut, cx + 16, Y_EAU + 8), fill=(235, 248, 255, 235))
+            for vx, vy, rr in gouttes:                           # gouttelettes
+                x = cx + vx * t_splash * 1.7
+                y = Y_EAU + vy * t_splash + 0.9 * t_splash * t_splash
+                if y < Y_EAU + 4:
+                    d.ellipse((x - rr, y - rr, x + rr, y + rr), fill=(225, 244, 255, 235), outline=(150, 205, 245, 255))
+        img = Image.alpha_composite(img, poteau_eau((W, H), Y_EAU, phase=i * 0.6))
+        d = ImageDraw.Draw(img)
+        if t_splash is not None:                                  # ronds dans l'eau
+            for dec in (0, 4, 8):
+                s = t_splash - dec
+                if s > 0:
+                    rr = 12 + s * 11
+                    al = max(0, 255 - int(s * 22))
+                    if al:
+                        d.ellipse((cx - rr, Y_EAU + 12 - rr * 0.22, cx + rr, Y_EAU + 12 + rr * 0.22), outline=(255, 255, 255, al), width=3)
+            if t_splash < 11:
+                d.text((cx + 1, 120 + 2), "PLOUF !", font=police_p, fill=(20, 60, 110, 255), anchor="mm")
+                d.text((cx, 120), "PLOUF !", font=police_p, fill=(255, 255, 255, 255), anchor="mm")
+        d.text((cx, 30), nom, font=police_t, fill=(30, 60, 100), anchor="mm")
+        d.text((cx, 360), "tombe à l'eau !" if t_splash is not None or av_pos is None else "ça vacille…", font=sqt_police(20), fill=(255, 255, 255), anchor="mm")
+        cadres.append(img.convert("RGB"))
+
+    n = 0
+    for i in range(7):                                            # il vacille
+        a = 10 * math.sin(i * 1.6) * (0.4 + i / 7)
+        cadre(n, (cx + 4 * math.sin(i * 1.6), y_perch), a); n += 1
+    chute = 9
+    y_fin = Y_EAU - 6
+    for i in range(1, chute + 1):                                 # il tombe
+        t = i / chute
+        cadre(n, (cx + 14 * t, y_perch + (y_fin - y_perch) * t * t), -330 * t); n += 1
+    for s in range(0, 16):                                        # PLOUF
+        vis = s < 4
+        cadre(n, (cx + 14 + 3 * s, y_fin + 14 * s), -330 - 20 * s, vis, t_splash=s); n += 1
+    for s in range(16, 20):                                       # les ronds se calment
+        cadre(n, None, 0, False, t_splash=s); n += 1
+    sortie = io.BytesIO()
+    cadres[0].save(sortie, format="GIF", save_all=True, append_images=cadres[1:], duration=[90] * 7 + [55] * 9 + [60] * 20 + [80] * 4, loop=0, optimize=False)
+    return sortie.getvalue()
+
+
+async def poteau_avatars(guild, joueurs):
+    """Télécharge (petit format) l'avatar de chaque joueur ; {id: octets|None}."""
+    res = {}
+    for j in joueurs:
+        octets = None
+        mb = guild.get_member(j["id"])
+        if mb is not None:
+            try:
+                octets = await mb.display_avatar.replace(size=64, format="png").read()
+            except Exception:
+                octets = None
+        res[j["id"]] = octets
+    return res
+
+
+async def poteau_envoyer_tableau(cible, guild, jeu, texte, cible_followup=True):
+    avatars = await poteau_avatars(guild, jeu["joueurs"])
+    png = await asyncio.to_thread(poteau_png, jeu["joueurs"], avatars)
+    fichier = discord.File(io.BytesIO(png), filename="poteaux.png")
+    await cible.send(texte, file=fichier)
+
+
+def poteau_jeu(guild_id):
+    return poteau_charger_tout().get(str(guild_id))
+
+
+def poteau_sauver(guild_id, jeu):
+    data = poteau_charger_tout()
+    data[str(guild_id)] = jeu
+    poteau_ecrire_tout(data)
+
+
+@bot.tree.command(name="poteau", description="Poteaux des candidats (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(role="(Optionnel) rôle des candidats : tu pourras ajouter tous ses membres d'un clic",
+                       nouveau="Oui = recommencer une partie de zéro (sinon j'affiche la partie en cours)")
+async def slash_poteau(interaction: discord.Interaction, role: discord.Role = None, nouveau: bool = False):
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    if not SQT_PIL:
+        await interaction.response.send_message("⛔ Pillow n'est pas installé : impossible de dessiner les poteaux.", ephemeral=True)
+        return
+    jeu = poteau_jeu(interaction.guild.id)
+    if jeu is not None and not nouveau:
+        await interaction.response.defer()
+        await poteau_envoyer_tableau(interaction.followup, interaction.guild, jeu, "🪵 **Les poteaux en ce moment**")
+        return
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    joueurs = await jeu_choisir_joueurs(interaction, "🪵 **Poteaux** — choisis les **candidats**", list(role_membres), role_membres, 2, None)
+    if joueurs is None:
+        return
+    jeu = {"joueurs": [{"id": m.id, "nom": m.display_name, "h": POTEAU_DEPART} for m in joueurs], "hist": []}
+    poteau_sauver(interaction.guild.id, jeu)
+    await poteau_envoyer_tableau(interaction.channel, interaction.guild, jeu,
+                                 f"🪵 **C'est parti !** Chaque candidat est perché sur un poteau de **{POTEAU_DEPART} cm**.\n"
+                                 "À chaque mini-jeu : le 1er ne perd rien, le 2e perd **1 cm**, le 3e perd **2 cm** (à deux : 0 et −2). "
+                                 "Quand le poteau arrive à **0 cm**… 💦 PLOUF.")
+
+
+@bot.tree.command(name="poteau_classement", description="Poteaux : enregistrer le classement d'un mini-jeu (orgas)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(premier="Le 1er du mini-jeu (0 cm perdu)", deuxieme="Le 2e (−1 cm ; −2 cm s'ils ne sont que deux)",
+                       troisieme="(Optionnel) Le 3e (−2 cm)")
+async def slash_poteau_classement(interaction: discord.Interaction, premier: discord.Member, deuxieme: discord.Member,
+                                  troisieme: discord.Member = None):
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    jeu = poteau_jeu(interaction.guild.id)
+    if jeu is None:
+        await interaction.response.send_message("ℹ️ Aucune partie de poteaux : lance d'abord `/poteau`.", ephemeral=True)
+        return
+    classement = [m.id for m in (premier, deuxieme, troisieme) if m is not None]
+    erreur = poteau_verifier(jeu["joueurs"], classement)
+    if erreur:
+        await interaction.response.send_message("⛔ " + erreur, ephemeral=True)
+        return
+    await interaction.response.defer()
+    guild = interaction.guild
+    jeu["hist"] = (jeu.get("hist", []) + [[(j["id"], j["h"]) for j in jeu["joueurs"]]])[-POTEAU_HIST_MAX:]   # pour /poteau_annuler
+    res = poteau_appliquer(jeu["joueurs"], classement)
+    poteau_sauver(guild.id, jeu)
+    medailles = ["🥇", "🥈", "🥉"]
+    lignes = []
+    for pos, (j, avant, apres, perte) in enumerate(res):
+        if apres <= 0:
+            lignes.append(f"{medailles[pos]} **{j['nom']}** — {avant} cm → 💦 **tombe à l'eau !**")
+        else:
+            lignes.append(f"{medailles[pos]} **{j['nom']}** — " + (f"reste à **{apres} cm**" if perte == 0 else f"**{avant} → {apres} cm** (−{perte})"))
+    await interaction.followup.send("🏁 **Classement du mini-jeu**\n" + "\n".join(lignes))
+    avatars = await poteau_avatars(guild, [j for j, *_ in res])
+    for j, avant, apres, perte in res:
+        if apres <= 0:
+            gif = await asyncio.to_thread(poteau_gif_plouf, j, avatars.get(j["id"]), avant)
+            await interaction.channel.send(f"💦 **{j['nom']}** n'a plus de poteau…", file=discord.File(io.BytesIO(gif), filename="plouf.gif"))
+    vivants = [j for j in jeu["joueurs"] if j["h"] > 0]
+    if len(vivants) == 1:
+        suite = f"\n👑 **{vivants[0]['nom']}** est le dernier encore debout sur son poteau !"
+    elif not vivants:
+        suite = "\n🌊 Tout le monde est tombé à l'eau !"
+    else:
+        suite = f"\n🪵 Il reste **{len(vivants)}** candidats sur leur poteau."
+    await poteau_envoyer_tableau(interaction.channel, guild, jeu, "🪵 **Les poteaux après ce mini-jeu**" + suite)
+
+
+@bot.tree.command(name="poteau_annuler", description="Poteaux : annuler le dernier classement (orgas)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+async def slash_poteau_annuler(interaction: discord.Interaction):
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    jeu = poteau_jeu(interaction.guild.id)
+    if jeu is None or not jeu.get("hist"):
+        await interaction.response.send_message("ℹ️ Rien à annuler.", ephemeral=True)
+        return
+    etat = dict(jeu["hist"].pop())
+    for j in jeu["joueurs"]:
+        if j["id"] in etat:
+            j["h"] = etat[j["id"]]
+    poteau_sauver(interaction.guild.id, jeu)
+    await interaction.response.defer()
+    await poteau_envoyer_tableau(interaction.followup, interaction.guild, jeu, "↩️ **Dernier classement annulé.**")
+
+
+# ==========================================================
 # 5️⃣ TOP 5 À L'AVEUGLE (orgas) — classe 5 joueurs (donnés un par un) selon une stat de foot
 # ==========================================================
 # Les 5 joueurs d'une manche sont tirés au hasard dans un réservoir vérifié : ils ne sont PAS forcément le top 5 de la stat.
