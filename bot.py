@@ -107,6 +107,7 @@ class KohLantaBot(commands.Bot):
         await codenames_reprendre(self)
         await sqt_reprendre(self)
         await top10_reprendre(self)
+        await bj_reprendre(self)
 
 bot = KohLantaBot()
 
@@ -4110,13 +4111,14 @@ async def slash_codenames(
 @bot.tree.command(name="arreter_jeu", description="🛑 Arrête la partie en cours dans ce salon (lanceur ou orga)")
 async def slash_arreter_jeu(interaction: discord.Interaction):
     channel = interaction.channel
-    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES and channel.id not in T10_PARTIES:
+    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES and channel.id not in T10_PARTIES and channel.id not in BJ_PARTIES:
         # rien en mémoire : une partie « fantôme » (bot redémarré, sauvegarde restée sur le disque) est nettoyée par un orga
-        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes() or str(channel.id) in top10_sauvegardes()
+        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes() or str(channel.id) in top10_sauvegardes() or str(channel.id) in bj_charger_tout()
         if restes and is_staff(interaction.user):
             codenames_oublier(channel.id)
             sqt_oublier(channel.id)
             top10_oublier(channel.id)
+            bj_oublier(channel.id)
             await interaction.response.send_message("🧹 Il n'y avait plus de partie active ici (le bot a redémarré) : j'ai nettoyé ce qui restait.")
         else:
             await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon (si les boutons d'un ancien message ne répondent plus, "
@@ -4139,6 +4141,8 @@ async def slash_arreter_jeu(interaction: discord.Interaction):
     if top10 is not None:                               # Top 10 : on retire les boutons restants
         await top10_retirer_vue(top10.panel)
     top10_oublier(channel.id)
+    BJ_PARTIES.pop(channel.id, None)
+    bj_oublier(channel.id)
     codenames_oublier(channel.id)                       # partie arrêtée volontairement : elle ne doit pas reprendre au prochain démarrage
     partie = CODENAMES_PARTIES.pop(channel.id, None)
     if partie is not None:
@@ -5891,6 +5895,450 @@ async def slash_top10(
     finally:
         if partie is not None and T10_PARTIES.get(channel.id) is partie:
             T10_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
+
+
+# ==========================================================
+# 🃏 BLACK-JACK DES BUTEURS (orgas) — 3 joueurs les uns contre les autres, sans croupier ; l'orga pioche pour eux
+# ==========================================================
+from fractions import Fraction
+
+BJ_CHAMPIONNATS = {
+    "l1": ("🇫🇷 Ligue 1", 31, [
+        ("Estéban Lepaul", 12), ("Amine Gouiri", 11), ("Elye Wahi", 9), ("Lassine Sinayoko", 9), ("Cameron Archer", 7),
+        ("Boulaye Dia", 7), ("Abdallah Dipo Sima", 6), ("Ferran Torres", 6), ("Ludovic Ajorque", 6), ("Josh Maja", 6),
+        ("Louis Mafouta", 6), ("Casper Tengstedt", 6), ("Amine El-Ouazzani", 5), ("Florian Thauvin", 5), ("Paris Brunner", 4),
+        ("Folarin Balogun", 4), ("Ernest Nuamah", 4), ("Sebastian Szymanski", 4), ("Matthis Abline", 4), ("Jonathan Clauss", 4),
+        ("Gessime Yassine", 4), ("Thomas Jörgensen", 4), ("Senny Mayulu", 4), ("Ayase Ueda", 4), ("Kamory Doumbia", 4), ("Igor Paixao", 4)]),
+    "pl": ("🏴 Premier League", 31, [
+        ("Erling Haaland", 15), ("Nicolas Jackson", 9), ("Dominic Calvert-Lewin", 9), ("Harvey Barnes", 8), ("Oliver McBurnie", 7),
+        ("Alexander Isak", 7), ("Bruno Fernandes", 7), ("Thierno Barry", 7), ("Alysson", 6), ("Morgan Rogers", 6),
+        ("Kai Havertz", 6), ("Evanilson", 6), ("Marcus Tavernier", 6), ("Pascal Gross", 6), ("Joao Pedro", 5),
+        ("Jean-Philippe Mateta", 5), ("Rayan Cherki", 5), ("Liam Delap", 5), ("Martin Ödegaard", 5), ("Keane Lewis-Potter", 5),
+        ("Bryan Mbeumo", 5), ("Emmanuel Emegha", 4), ("James Maddison", 4), ("Noah Okafor", 4), ("Rodrigo Muniz", 4),
+        ("Cole Palmer", 4), ("Mohamed Belloumi", 4)]),
+    "liga": ("🇪🇸 Liga", 41, [
+        ("Raphinha", 24), ("Kylian Mbappé", 17), ("Yassir Zabiri", 13), ("Lamine Yamal", 12), ("Fermin Lopez", 10),
+        ("Ante Budimir", 10), ("Adrian Niño", 9), ("Roberto Fernandez", 9), ("Lucas Boyé", 8), ("Alejandro Grimaldo", 8),
+        ("Georges Mikautadze", 8), ("Pierre-Emerick Aubameyang", 7), ("Alex Baena", 7), ("Sergio Camello", 7), ("Toni Martinez", 6),
+        ("Alex Berenguer", 6), ("Fer Niño", 6), ("Jude Bellingham", 6), ("Luka Sucic", 6), ("Gabriel Jesus", 5),
+        ("Jonathan David", 5), ("Abde Ezzalzouli", 5), ("Jorge De Frutos", 5), ("Isaac Romero", 5), ("Roger Brugué", 5),
+        ("Giuliano Simeone", 5), ("Arda Güler", 5)]),
+}
+BJ_POINTS = [Fraction(3), Fraction(1), Fraction(0)]       # 1er / 2e / 3e
+BJ_NB_MANCHES = 3
+BJ_ATTENTE = 6 * 3600                                      # l'orga a 6 h pour chaque décision, sinon la partie s'arrête
+BJ_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blackjack_parties.json")
+BJ_PARTIES = {}                                            # salon -> partie en cours (recopiée dans BJ_FICHIER : elle survit à un redémarrage)
+
+
+def bj_charger_tout() -> dict:
+    try:
+        with open(BJ_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def bj_ecrire_tout(data: dict):
+    try:
+        tmp = BJ_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, BJ_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de sauvegarder la partie de black-jack : {e}")
+
+
+def bj_oublier(channel_id: int):
+    data = bj_charger_tout()
+    if data.pop(str(channel_id), None) is not None:
+        bj_ecrire_tout(data)
+
+
+def bj_fmt(x):
+    """Fraction → texte français (3, 0,5, 1,33)."""
+    x = Fraction(x)
+    if x.denominator == 1:
+        return str(x.numerator)
+    return f"{float(x):.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def bj_cle(total, cible):
+    """Clé de classement : ceux qui ne dépassent pas, du plus haut au plus bas ; puis ceux qui dépassent, du plus petit au plus grand."""
+    return (0, -total) if total <= cible else (1, total)
+
+
+def bj_classer(totaux, cible):
+    """totaux : liste de 3 entiers. Renvoie (rangs, points) : rang 1/2/3 (identique en cas d'égalité) et points (Fraction).
+    Égalité : les joueurs se partagent les points des places qu'ils occupent (2 ex æquo 1ers → 2 pts chacun ; 2 ex æquo 2es → 0,5 chacun)."""
+    n = len(totaux)
+    ordre = sorted(range(n), key=lambda i: bj_cle(totaux[i], cible))
+    rangs, points = [0] * n, [Fraction(0)] * n
+    pos = 0
+    while pos < n:
+        fin = pos
+        while fin + 1 < n and bj_cle(totaux[ordre[fin + 1]], cible) == bj_cle(totaux[ordre[pos]], cible):
+            fin += 1
+        groupe = ordre[pos:fin + 1]
+        pts = sum(BJ_POINTS[p] for p in range(pos, fin + 1)) / len(groupe)
+        for i in groupe:
+            rangs[i], points[i] = pos + 1, pts
+        pos = fin + 1
+    return rangs, points
+
+
+def bj_marge(totaux, cible, i):
+    """Écart entre le vainqueur (seul) i et le 2e de la manche."""
+    autres = sorted((j for j in range(len(totaux)) if j != i), key=lambda j: bj_cle(totaux[j], cible))
+    return abs(totaux[i] - totaux[autres[0]])
+
+
+def bj_classement_final(n_joueurs, manches):
+    """manches : liste de dicts {"totaux": [...], "cible": int, "rangs": [...], "points": [...]}.
+    Renvoie une liste triée de dicts {i, pts, seul, gagnees, marge, rang} (rang identique = égalité parfaite).
+    Départage : points, puis manches gagnées SEUL, puis manches gagnées (même à égalité), puis somme des écarts sur les manches gagnées seul."""
+    stats = []
+    for i in range(n_joueurs):
+        pts = sum((m["points"][i] for m in manches), Fraction(0))
+        seul = gagnees = 0
+        marge = 0
+        for m in manches:
+            if m["rangs"][i] == 1:
+                gagnees += 1
+                if m["rangs"].count(1) == 1:
+                    seul += 1
+                    marge += bj_marge(m["totaux"], m["cible"], i)
+        stats.append({"i": i, "pts": pts, "seul": seul, "gagnees": gagnees, "marge": marge})
+    stats.sort(key=lambda s: (-s["pts"], -s["seul"], -s["gagnees"], -s["marge"]))
+    rang, prec = 0, None
+    for k, s in enumerate(stats):
+        cle = (s["pts"], s["seul"], s["gagnees"], s["marge"])
+        if cle != prec:
+            rang = k + 1
+        s["rang"], prec = rang, cle
+    return stats
+
+
+class BJPaquet:
+    """Paquet avec remise : un même buteur peut ressortir (même chez un même joueur) ; il ne se vide jamais."""
+    def __init__(self, cartes):
+        self.cartes = list(cartes)
+
+    def pop(self):
+        return random.choice(self.cartes)
+
+    def __bool__(self):
+        return True
+
+
+class BJPartie:
+    def __init__(self, channel, joueurs, lanceur):
+        self.channel = channel
+        self.joueurs = joueurs               # 3 membres
+        self.lanceur = lanceur
+        self.manches = []                    # manches terminées
+        self.n = 0                           # numéro de la manche en cours (0, 1, 2)
+        self.phase = "champ"                 # "champ" : choix du championnat · "tour" : les joueurs décident
+        self.cle = None                      # championnat de la manche en cours
+        self.mains = None                    # cartes de chaque joueur : [[nom, buts], …]
+        self.ordre = None                    # ordre de passage (indices des joueurs)
+        self.k = 0                           # position dans l'ordre de passage
+
+    def vers_dict(self):
+        return {"joueurs": [j.id for j in self.joueurs], "lanceur": self.lanceur, "n": self.n, "phase": self.phase,
+                "cle": self.cle, "mains": self.mains, "ordre": self.ordre, "k": self.k,
+                "manches": [{"totaux": m["totaux"], "cible": m["cible"], "rangs": m["rangs"], "points": [str(p) for p in m["points"]]}
+                            for m in self.manches]}
+
+    def sauver(self):
+        data = bj_charger_tout()
+        data[str(self.channel.id)] = self.vers_dict()
+        bj_ecrire_tout(data)
+
+    @classmethod
+    def depuis_dict(cls, channel, joueurs, d):
+        p = cls(channel, joueurs, d["lanceur"])
+        p.n, p.phase, p.cle, p.ordre, p.k = d["n"], d["phase"], d.get("cle"), d.get("ordre"), d.get("k", 0)
+        p.mains = [[(c, b) for c, b in m] for m in d["mains"]] if d.get("mains") else None
+        p.manches = [{"totaux": m["totaux"], "cible": m["cible"], "rangs": m["rangs"], "points": [Fraction(x) for x in m["points"]]}
+                     for m in d["manches"]]
+        return p
+
+
+class BJOrgaView(View):
+    """Vue réservée aux orgas (les boutons ne marchent que pour eux)."""
+    def __init__(self, partie):
+        super().__init__(timeout=BJ_ATTENTE)
+        self.partie = partie
+        self.event = asyncio.Event()
+        self.stop = False
+
+    async def interaction_check(self, interaction):
+        if BJ_PARTIES.get(self.partie.channel.id) is not self.partie:
+            await interaction.response.send_message("ℹ️ Cette partie est terminée ou arrêtée.", ephemeral=True)
+            return False
+        if not is_staff(interaction.user):
+            await interaction.response.send_message("⛔ Seul un orga peut utiliser ces boutons.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        self.event.set()
+
+    def ajouter_stop(self):
+        b = discord.ui.Button(label="Arrêter la partie", emoji="⏹", style=discord.ButtonStyle.danger, row=1)
+
+        async def cb(interaction):
+            self.stop = True
+            for c in self.children:
+                c.disabled = True
+            await interaction.response.edit_message(view=self)
+            self.event.set()
+        b.callback = cb
+        self.add_item(b)
+
+
+class BJChampView(BJOrgaView):
+    def __init__(self, partie):
+        super().__init__(partie)
+        self.choix = None
+        for cle, (nom, cible, _) in BJ_CHAMPIONNATS.items():
+            b = discord.ui.Button(label=f"{nom} (jusqu'à {cible})", style=discord.ButtonStyle.primary)
+
+            async def cb(interaction, cle=cle):
+                self.choix = cle
+                for c in self.children:
+                    c.disabled = True
+                await interaction.response.edit_message(view=self)
+                self.event.set()
+            b.callback = cb
+            self.add_item(b)
+        self.ajouter_stop()
+
+
+class BJTourView(BJOrgaView):
+    """Un joueur décide : l'orga tire pour lui (🃏) ou s'arrête (✋)."""
+    def __init__(self, partie, titre, main, paquet):
+        super().__init__(partie)
+        self.titre, self.main, self.paquet = titre, main, paquet
+        self.reste = True
+        b1 = discord.ui.Button(label="Tirer une carte", emoji="🃏", style=discord.ButtonStyle.primary)
+        b2 = discord.ui.Button(label="S'arrêter", emoji="✋", style=discord.ButtonStyle.success)
+        b1.callback, b2.callback = self._tirer, self._rester
+        self.add_item(b1)
+        self.add_item(b2)
+        self.ajouter_stop()
+
+    def texte(self, fini=False):
+        cartes = " · ".join(f"**{n}**" for n, _ in self.main)
+        return f"{self.titre}\n🃏 Cartes : {cartes}" + ("\n✋ **S'arrête.**" if fini else "")
+
+    async def _tirer(self, interaction):
+        if not self.paquet:
+            await interaction.response.send_message("Le paquet est vide : le joueur s'arrête.", ephemeral=True)
+            return await self._rester(interaction, deja_repondu=True)
+        self.main.append(self.paquet.pop())
+        self.partie.sauver()                              # la carte tirée survit à un redémarrage
+        if not self.paquet:
+            return await self._rester(interaction, vide=True)
+        await interaction.response.edit_message(content=self.texte(), view=self)
+
+    async def _rester(self, interaction, deja_repondu=False, vide=False):
+        for c in self.children:
+            c.disabled = True
+        txt = self.texte(fini=True) + ("\n_(plus de cartes dans le paquet)_" if vide else "")
+        if deja_repondu:
+            await interaction.message.edit(content=txt, view=self)
+        else:
+            await interaction.response.edit_message(content=txt, view=self)
+        self.event.set()
+
+
+async def bj_attendre(view):
+    """True si l'orga a répondu ; False si arrêt demandé ou temps écoulé."""
+    await view.event.wait()
+    return not view.stop and any(getattr(c, "disabled", False) for c in view.children)
+
+
+async def bj_choisir_champ(partie, n):
+    vue = BJChampView(partie)
+    msg = await partie.channel.send(f"🃏 **Manche {n + 1}/{BJ_NB_MANCHES}** — 🎬 **Orga**, choisis le championnat :", view=vue)
+    ok = await bj_attendre(vue)
+    if not ok:
+        try:
+            await msg.edit(view=None)
+        except Exception:
+            pass
+        return None
+    return vue.choix
+
+
+async def bj_tour(partie, joueur, main, paquet):
+    """Fait jouer un joueur (l'orga clique pour lui). Renvoie False si la partie doit s'arrêter."""
+    vue = BJTourView(partie, f"👉 {joueur.mention}, c'est à toi de décider (l'orga tire pour toi).", main, paquet)
+    msg = await partie.channel.send(vue.texte(), view=vue)
+    ok = await bj_attendre(vue)
+    if not ok:
+        try:
+            await msg.edit(view=None)
+        except Exception:
+            pass
+        return False
+    return True
+
+
+async def bj_arreter(partie, texte="⏹ Partie de black-jack arrêtée."):
+    BJ_PARTIES.pop(partie.channel.id, None)
+    bj_oublier(partie.channel.id)
+    await partie.channel.send(texte)
+
+
+async def bj_derouler(partie):
+    """Déroule la partie ; reprenable à n'importe quel moment : l'état est dans `partie` (et sur le disque)."""
+    ch = partie.channel
+    noms = [j.display_name for j in partie.joueurs]
+    medailles = {1: "🥇", 2: "🥈", 3: "🥉"}
+    while partie.n < BJ_NB_MANCHES:
+        n = partie.n
+        if partie.phase == "champ":
+            cle = await bj_choisir_champ(partie, n)
+            if cle is None:
+                return await bj_arreter(partie)
+            partie.cle = cle
+            cartes = BJ_CHAMPIONNATS[cle][2]
+            paquet = BJPaquet(cartes)
+            partie.mains = [[], [], []]
+            for _ in range(2):                                   # une carte chacun, puis une deuxième
+                for m in partie.mains:
+                    m.append(paquet.pop())
+            depart = n % 3
+            partie.ordre = [(depart + k) % 3 for k in range(3)]
+            partie.k, partie.phase = 0, "tour"
+            partie.sauver()
+            nom_champ, cible, _ = BJ_CHAMPIONNATS[cle]
+            lignes = "\n".join(f"• **{noms[i]}** : " + " · ".join(f"**{c}**" for c, _ in partie.mains[i]) for i in range(3))
+            await ch.send(f"🃏 **Manche {n + 1}/{BJ_NB_MANCHES} — {nom_champ}** : on joue jusqu'à **{cible}** buts (sans dépasser).\n"
+                          f"Les cartes sont des **buteurs** : on ne voit que le nom, pas les buts 🤫\n{lignes}\n"
+                          f"▶️ **{noms[depart]}** commence.")
+        nom_champ, cible, cartes = BJ_CHAMPIONNATS[partie.cle]
+        paquet = BJPaquet(cartes)
+        mains = partie.mains
+        while partie.k < 3:
+            i = partie.ordre[partie.k]
+            if not await bj_tour(partie, partie.joueurs[i], mains[i], paquet):
+                return await bj_arreter(partie)
+            partie.k += 1
+            partie.sauver()
+        totaux = [sum(b for _, b in m) for m in mains]
+        rangs, points = bj_classer(totaux, cible)
+        partie.manches.append({"totaux": totaux, "cible": cible, "rangs": rangs, "points": points})
+        det = []
+        for i in sorted(range(3), key=lambda i: (rangs[i], bj_cle(totaux[i], cible))):
+            cs = " · ".join(c for c, _ in mains[i])
+            etat = "💥 **dépasse**" if totaux[i] > cible else "✅"
+            det.append(f"{medailles[rangs[i]]} **{noms[i]}** — {cs} = **{totaux[i]}** {etat} → **+{bj_fmt(points[i])} pt{'s' if points[i] > 1 else ''}**")
+        cumul = [sum((m["points"][i] for m in partie.manches), Fraction(0)) for i in range(3)]
+        partie.n, partie.phase, partie.cle, partie.mains, partie.ordre, partie.k = n + 1, "champ", None, None, None, 0
+        partie.sauver()
+        await ch.send(f"📊 **Résultat de la manche {n + 1}** ({nom_champ}, cible {cible})\n" + "\n".join(det)
+                      + "\n\n🏆 **Total** : " + " · ".join(f"{noms[i]} **{bj_fmt(cumul[i])}**" for i in range(3)))
+    # classement final
+    cl = bj_classement_final(3, partie.manches)
+    lignes = []
+    for s in cl:
+        med = {1: "🥇", 2: "🥈", 3: "🥉"}[s["rang"]]
+        lignes.append(f"{med} **{noms[s['i']]}** — **{bj_fmt(s['pts'])} pts** (manches gagnées seul : {s['seul']} · manches gagnées : {s['gagnees']} · écarts cumulés : {s['marge']})")
+    egal = len(cl) > 1 and cl[0]["rang"] == cl[1]["rang"]
+    await ch.send("🏁 **Fin du black-jack !**\n" + "\n".join(lignes)
+                  + ("\n🤝 Égalité parfaite en tête." if egal else f"\n👑 **{noms[cl[0]['i']]}** remporte la partie !"))
+    BJ_PARTIES.pop(ch.id, None)
+    bj_oublier(ch.id)                                        # partie terminée : elle ne doit pas reprendre au prochain démarrage
+
+
+_bj_reprise_faite = False
+
+
+async def bj_reprendre(bot_instance):
+    """Au démarrage du bot : relance les parties de black-jack qui étaient en cours."""
+    global _bj_reprise_faite
+    if _bj_reprise_faite:
+        return
+    _bj_reprise_faite = True
+    for cid, d in list(bj_charger_tout().items()):
+        try:
+            channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
+            joueurs = []
+            for uid in d["joueurs"]:
+                mb = channel.guild.get_member(uid)
+                if mb is None:
+                    mb = await channel.guild.fetch_member(uid)
+                joueurs.append(mb)
+            partie = BJPartie.depuis_dict(channel, joueurs, d)
+        except Exception as e:
+            print(f"⚠️ Partie de black-jack non reprise (salon {cid}) : {e}")
+            bj_oublier(int(cid))
+            continue
+        if channel.id in parties_en_cours:
+            continue
+        parties_en_cours.add(channel.id)
+        BJ_PARTIES[channel.id] = partie
+        try:
+            await channel.send("♻️ **Le bot a redémarré : le black-jack reprend là où il en était.**\n" + " ".join(j.mention for j in joueurs))
+        except discord.HTTPException:
+            pass
+        tache = asyncio.create_task(bj_executer(partie))
+        parties_taches[channel.id] = (tache, d["lanceur"])
+        print(f"♻️ Black-jack repris dans le salon {cid}")
+
+
+async def bj_executer(partie):
+    try:
+        await bj_derouler(partie)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : si le bot redémarre, la partie reprend)
+        if str(partie.channel.id) not in bj_charger_tout():
+            BJ_PARTIES.pop(partie.channel.id, None)
+        parties_en_cours.discard(partie.channel.id)
+        parties_taches.pop(partie.channel.id, None)
+
+
+@bot.tree.command(name="blackjack", description="Black-jack des buteurs (organisateurs uniquement)")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+@app_commands.describe(role="(Optionnel) un rôle dont tu pourras ajouter les membres d'un clic")
+async def slash_blackjack(interaction: discord.Interaction, role: discord.Role = None):
+    if not is_staff(interaction.user):
+        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
+        return
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    if not await reserver_salon(interaction):
+        return
+    channel = interaction.channel
+    try:
+        joueurs = await jeu_choisir_joueurs(interaction, "🃏 **Black-jack des buteurs** — choisis les **3 joueurs**", [], role_membres, 3, 3)
+        if joueurs is None:
+            return
+        random.shuffle(joueurs)
+        partie = BJPartie(channel, joueurs, interaction.user.id)
+        BJ_PARTIES[channel.id] = partie
+        partie.sauver()
+        await channel.send(
+            "🃏 **BLACK-JACK DES BUTEURS** 🃏\n"
+            f"Joueurs : {' · '.join(j.mention for j in joueurs)}\n"
+            "• Chaque carte est un **buteur** : on ne connaît que son nom, pas son nombre de buts.\n"
+            "• Objectif : s'approcher de **31** buts (Ligue 1, Premier League) ou **41** (Liga) **sans dépasser**.\n"
+            "• Chacun reçoit 2 cartes, puis décide à tour de rôle de tirer ou de s'arrêter (l'orga tire pour lui).\n"
+            "• Manche : 🥇 **3 pts** · 🥈 **1 pt** · 🥉 **0 pt**. Si on dépasse, on passe derrière ceux qui ne dépassent pas (le plus petit total d'abord). Égalité : les points sont partagés.\n"
+            f"• **{BJ_NB_MANCHES} manches**, un joueur différent commence à chaque fois.",
+            allowed_mentions=discord.AllowedMentions(users=True))
+        await bj_derouler(partie)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : si le bot redémarre, la partie reprend)
+        if str(channel.id) not in bj_charger_tout():
+            BJ_PARTIES.pop(channel.id, None)
         parties_en_cours.discard(channel.id)
         parties_taches.pop(channel.id, None)
 
