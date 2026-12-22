@@ -546,7 +546,7 @@ async def slash_expulser(interaction: discord.Interaction, membre: discord.Membe
 # /reset_citations : (admin/orga) remet à zéro les phrases déjà utilisées
 # --- Spécial foot (voir le bloc « JEUX DE FOOT » plus bas) ---
 # /echelle, /echelle_preparer, /chiffres, /lettres, /pendu_foot, /qui_suis_je, /verifier_jeux
-# /top10 : épreuve réservée aux orgas (cachée)
+# /top10 : ouvert à tous
 # /squaretwist : jeu coopératif · /regles : règles d'un jeu · /arreter_jeu : arrête la partie en cours
 # ==========================================================
 
@@ -641,15 +641,34 @@ JEUX_REGLES = {
     "top5": ("5️⃣ Top 5 à l'aveugle (foot)",
         "Je donne une **stat** (ex. « les joueurs avec le plus de matchs à Liverpool »). Tu reçois **5 joueurs, un après l'autre**, dans un ordre mélangé : ils ne sont **pas forcément le top 5** de la stat (ils peuvent être pris n'importe où dans le classement). Tu dois les classer de **n°1 (le plus haut sur la stat) à n°5 (le plus bas)**.\n"
         "• Clique sur **Jouer cette manche** : ta feuille s'ouvre **en privé**. **Ton choix est définitif**, impossible de revenir en arrière. Le dernier nom prend la dernière place libre.\n"
-        "• Tout le monde joue en même temps et reçoit les noms dans le même ordre. Le lanceur (un orga) peut révéler avant la fin du temps.\n"
+        "• Tout le monde joue en même temps et reçoit les noms dans le même ordre. Le lanceur (ou un orga) peut révéler avant la fin du temps.\n"
         "• **Tout bon : 10 pts** · 2 erreurs : 7 pts · 3 erreurs : 5 pts · 4 erreurs : 3 pts · 5 erreurs : 0 pt. Classement pas fini à temps = 0 pt.\n"
-        "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut. Lancé par un orga."),
-    "devine": ("🕵️ Devine le joueur (orgas)",
+        "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut."),
+    "devine": ("🕵️ Devine le joueur",
         "Je raconte la **carrière d'un joueur de foot de façon détournée**, en **4 indices** donnés **un par un**.\n"
-        "• L'orga choisit les joueurs, puis chacun clique sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
+        "• Le lanceur choisit les joueurs, puis chacun clique sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
         "• Tu as **15 s** par indice (réglable) ; si tout le monde a répondu ou passé, on passe tout de suite au suivant.\n"
         "• Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
         "• Le nom de famille ou un surnom connu suffit, les petites fautes sont tolérées."),
+    "codenames": ("⚽🕵️ Codenames foot",
+        "Chaque joueur a **sa propre grille** de 16 mots de foot que lui seul voit : **8 🟥**, **5 ⬜**, **3 ⬛**. Il est **espion** sur sa grille et **agent** sur celles des autres. **2 tours**, avec de nouvelles grilles au tour 2 ; les points s'additionnent.\n\n"
+        "**1. L'indice** — Clique sur **Ma grille** (privé), puis **Envoyer mon indice** : **un seul mot + un nombre** de 1 à 8 (ex. « Barça 3 »). Ce ne peut pas être un mot de la grille ni une partie d'un mot de la grille. L'indice est **définitif**.\n"
+        "**2. Les agents** — Les grilles se jouent une par une : clique sur des mots pour trouver les 🟥, en privé. Chaque mot est révélé tout de suite, rien qu'à toi. Tu ne peux pas t'arrêter tout seul. Ton tour s'arrête quand tu as trouvé autant de 🟥 que le nombre de l'indice, au **1er ⬛**, ou au **2e ⬜** (pas forcément d'affilée).\n\n"
+        "**Points d'un agent** — **100 pts** par 🟥, mais **50 pts** par 🟥 trouvé **après ton 1er ⬜** ; **−100 pts** si tu cliques un ⬛.\n"
+        "**Points de l'espion** — **2 × la moyenne** des scores de ses agents, moins 50 ÷ (nombre d'agents) par ⬜ cliqué et 200 ÷ (nombre d'agents) par ⬛ cliqué.\n"
+        "**Temps** — 5 min pour l'indice, 2 min par grille (réglable). Retard : **−50 pts**, et la partie t'attend toujours."),
+    "top10": ("🔟 Top 10 foot",
+        "À chaque manche : un **thème**, une **question** et une **échelle de 1 à 10**. Chaque joueur reçoit un **nombre secret différent** et écrit **une phrase** qui y correspond, **sans écrire son nombre** (3 à 300 caractères, modifiable tant que le temps n'est pas écoulé). Tout le monde écrit, **le meneur aussi**, mais on ne sait qui est le meneur qu'après l'écriture.\n"
+        "Le **meneur** reçoit les phrases des autres, **anonymes et mélangées**, et note chacune de **1 à 10**. Sa propre phrase n'est pas notée.\n\n"
+        "**Points des auteurs** (écart entre la note et ton vrai nombre) : exact **+10** · 1 d'écart **+5** · 2 **0** · 3 **−5** · 4 ou plus **−10**.\n"
+        "**Points du meneur** : **2 × la moyenne** des points que ses notes ont rapportés (arrondi au supérieur).\n"
+        "Chaque joueur est **meneur 1 fois** (jamais 2 manches de suite). **4 min** pour écrire, **4 min** pour noter (réglable). Retard : **−2 pts**, la manche n'est pas annulée."),
+    "blackjack": ("🃏 Black-jack des buteurs",
+        "Un black-jack où les cartes sont des **buteurs** de Ligue 1, Premier League ou Liga. On ne voit que le **nom** du joueur, jamais son nombre de buts, qui est sa valeur cachée. **3 joueurs**, les uns contre les autres, **sans croupier** ; le lanceur gère la partie et tire pour les joueurs.\n\n"
+        "**But** : s'approcher de **31 buts** (Ligue 1, Premier League) ou **41** (Liga) **sans dépasser**. Le lanceur choisit **un seul championnat** pour les 3 manches.\n"
+        "**Une manche** : chacun reçoit **2 cartes**, puis décide à son tour de **tirer** ou de **s'arrêter** (un même buteur peut ressortir). On ne sait pas si on a dépassé avant le bilan, qui montre les cartes et les totaux sans le détail des buts.\n"
+        "**Points de manche** : 🥇 **3** · 🥈 **1** · 🥉 **0**. Qui dépasse passe derrière ceux qui ne dépassent pas ; entre deux qui dépassent, le plus petit total passe devant. Égalité : les points sont partagés (2 pts chacun pour 2 ex æquo 1ers, 0,5 pt pour 2 ex æquo 2es).\n"
+        "**3 manches**, un joueur différent commence à chaque fois. Le plus de points gagne ; départage : manches gagnées seul, puis manches gagnées, puis plus gros écarts."),
     "squaretwist": ("🔲 Squaretwist (coopératif)",
         "**Jeu coopératif** : toute l'équipe cherche à retrouver, grâce aux indices, la **place** et l'**orientation** des cartes du carré de chaque joueur. **Un seul score d'équipe.**\n\n"
         "**Les indices** — Chaque joueur a un carré de **4 cartes** (2×2) avec un **mot sur chaque côté** de chaque carte, plus une **5ᵉ carte en trop**. "
@@ -707,8 +726,11 @@ async def slash_jeux(interaction: discord.Interaction):
             "🔠 `/lettres` — Le mot le plus long avec 10 lettres tirées au sort\n"
             "🎩 `/pendu_foot` — Pendu : joueurs, clubs, stades, termes de foot\n"
             "❓ `/qui_suis_je` — Devine le joueur grâce aux indices\n"
-            "5️⃣ `/top5` — Top 5 à l'aveugle (orgas) : classe 5 joueurs donnés un par un, sans retour en arrière\n"
-            "🕵️ `/devine` — Devine le joueur (orgas) : sa carrière racontée de travers, 4 indices\n\n"
+            "5️⃣ `/top5` — Top 5 à l'aveugle : classe 5 joueurs donnés un par un, sans retour en arrière\n"
+            "🕵️ `/devine` — Devine le joueur : sa carrière racontée de travers, 4 indices\n"
+            "⚽🕵️ `/codenames` — Codenames foot : chacun a sa grille, donne des indices et devine celles des autres (2 tours)\n"
+            "🔟 `/top10` — Une phrase pour chaque nombre de 1 à 10, un meneur note\n"
+            "🃏 `/blackjack` — Black-jack de buteurs, 3 joueurs, 3 manches\n\n"
             "**🤝 Coopératif**\n"
             "🔲 `/squaretwist` — Retrouvez ensemble la place et l'orientation des cartes grâce aux indices (2 à 10 joueurs, celui qui lance choisit qui joue)\n\n"
             "🛑 `/arreter_jeu` — Arrête la partie en cours dans ce salon (lanceur ou orga)\n"
@@ -3228,7 +3250,7 @@ async def jeu_choisir_joueurs(interaction, titre, prefill, role_membres, minj, m
 
 
 # ==========================================================
-# 🕵️ CODENAMES FFA — ⚽ spécial foot (réservé aux orgas, commande cachée)
+# 🕵️ CODENAMES FFA — ⚽ spécial foot (ouvert à tous, visible dans /jeux)
 # ==========================================================
 import time
 
@@ -4071,8 +4093,7 @@ async def codenames_reprendre(bot_instance):
         print(f"♻️ Codenames repris dans le salon {cid}")
 
 
-@bot.tree.command(name="codenames", description="Codenames foot (organisateurs uniquement)")
-@app_commands.default_permissions(manage_messages=True)
+@bot.tree.command(name="codenames", description="⚽🕵️ Codenames foot : indices, grilles et agents (2 tours)")
 @app_commands.guild_only()
 @app_commands.describe(
     role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic",
@@ -4087,10 +4108,6 @@ async def slash_codenames(
     temps_grille: app_commands.Range[int, 1, 15] = 2,
     blanc_continue: bool = True
 ):
-    # Commande réservée aux orgas : aux autres on ne dévoile rien.
-    if not is_staff(interaction.user):
-        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
-        return
 
     guild = interaction.guild
     role_membres = [m for m in (role.members if role else []) if not m.bot]      # raccourci seulement si le lanceur donne un rôle
@@ -5860,8 +5877,7 @@ async def top10_reprendre(bot_instance):
         print(f"♻️ Top 10 repris dans le salon {cid}")
 
 
-@bot.tree.command(name="top10", description="Top 10 foot (organisateurs uniquement)")
-@app_commands.default_permissions(manage_messages=True)
+@bot.tree.command(name="top10", description="🔟 Top 10 foot : une phrase pour un nombre, un meneur note")
 @app_commands.guild_only()
 @app_commands.describe(
     role="(Optionnel) un rôle dont tu pourras ajouter tous les membres d'un clic",
@@ -5880,10 +5896,6 @@ async def slash_top10(
     temps_phrase: app_commands.Range[int, 1, 15] = 4,
     temps_notation: app_commands.Range[int, 1, 15] = 4
 ):
-    # Commande réservée aux orgas : aux autres on ne dévoile rien.
-    if not is_staff(interaction.user):
-        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
-        return
     role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
@@ -6103,7 +6115,7 @@ class BJPartie:
 
 
 class BJOrgaView(View):
-    """Vue réservée aux orgas (les boutons ne marchent que pour eux)."""
+    """Vue réservée au lanceur et aux orgas (les boutons ne marchent que pour eux)."""
     def __init__(self, partie):
         super().__init__(timeout=BJ_ATTENTE)
         self.partie = partie
@@ -6114,8 +6126,8 @@ class BJOrgaView(View):
         if BJ_PARTIES.get(self.partie.channel.id) is not self.partie:
             await interaction.response.send_message("ℹ️ Cette partie est terminée ou arrêtée.", ephemeral=True)
             return False
-        if not is_staff(interaction.user):
-            await interaction.response.send_message("⛔ Seul un orga peut utiliser ces boutons.", ephemeral=True)
+        if interaction.user.id != self.partie.lanceur and not is_staff(interaction.user):
+            await interaction.response.send_message("⛔ Seul celui qui a lancé la partie (ou un orga) peut utiliser ces boutons.", ephemeral=True)
             return False
         return True
 
@@ -6199,7 +6211,7 @@ async def bj_attendre(view):
 
 async def bj_choisir_champ(partie, n):
     vue = BJChampView(partie)
-    msg = await partie.channel.send(f"🃏 🎬 **Orga**, choisis le championnat : les **{BJ_NB_MANCHES} manches** se joueront dessus.", view=vue)
+    msg = await partie.channel.send(f"🃏 🎬 **Lanceur**, choisis le championnat : les **{BJ_NB_MANCHES} manches** se joueront dessus.", view=vue)
     ok = await bj_attendre(vue)
     if not ok:
         try:
@@ -6212,7 +6224,7 @@ async def bj_choisir_champ(partie, n):
 
 async def bj_tour(partie, joueur, main, paquet):
     """Fait jouer un joueur (l'orga clique pour lui). Renvoie False si la partie doit s'arrêter."""
-    vue = BJTourView(partie, f"👉 {joueur.mention}, c'est à toi de décider (l'orga tire pour toi).", main, paquet)
+    vue = BJTourView(partie, f"👉 {joueur.mention}, c'est à toi de décider (le lanceur tire pour toi).", main, paquet)
     msg = await partie.channel.send(vue.texte(), view=vue)
     ok = await bj_attendre(vue)
     if not ok:
@@ -6342,14 +6354,10 @@ async def bj_executer(partie):
         parties_taches.pop(partie.channel.id, None)
 
 
-@bot.tree.command(name="blackjack", description="Black-jack des buteurs (organisateurs uniquement)")
-@app_commands.default_permissions(manage_messages=True)
+@bot.tree.command(name="blackjack", description="🃏 Black-jack des buteurs (3 joueurs, 3 manches)")
 @app_commands.guild_only()
 @app_commands.describe(role="(Optionnel) un rôle dont tu pourras ajouter les membres d'un clic")
 async def slash_blackjack(interaction: discord.Interaction, role: discord.Role = None):
-    if not is_staff(interaction.user):
-        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
-        return
     role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
@@ -6367,7 +6375,7 @@ async def slash_blackjack(interaction: discord.Interaction, role: discord.Role =
             f"Joueurs : {' · '.join(j.mention for j in joueurs)}\n"
             "• Chaque carte est un **buteur** : on ne connaît que son nom, pas son nombre de buts.\n"
             "• Objectif : s'approcher de **31** buts (Ligue 1, Premier League) ou **41** (Liga) **sans dépasser**.\n"
-            "• Chacun reçoit 2 cartes, puis décide à tour de rôle de tirer ou de s'arrêter (l'orga tire pour lui).\n"
+            "• Chacun reçoit 2 cartes, puis décide à tour de rôle de tirer ou de s'arrêter (le lanceur tire pour lui).\n"
             "• Manche : 🥇 **3 pts** · 🥈 **1 pt** · 🥉 **0 pt**. Si on dépasse, on passe derrière ceux qui ne dépassent pas (le plus petit total d'abord). Égalité : les points sont partagés.\n"
             f"• **{BJ_NB_MANCHES} manches** sur le **même championnat**, un joueur différent commence à chaque fois.",
             allowed_mentions=discord.AllowedMentions(users=True))
@@ -7651,8 +7659,7 @@ def top5_embed_resultat(manche, numero, total, gains):
     return discord.Embed(title=f"5️⃣ Résultat — manche {numero}/{total}", description=texte[:4000], color=discord.Color.green())
 
 
-@bot.tree.command(name="top5", description="5️⃣ Top 5 à l'aveugle (organisateurs uniquement)")
-@app_commands.default_permissions(manage_messages=True)
+@bot.tree.command(name="top5", description="5️⃣ Top 5 à l'aveugle : classe 5 joueurs donnés un par un")
 @app_commands.guild_only()
 @app_commands.describe(
     role="Rôle dont les membres sont proposés d'un clic (optionnel)",
@@ -7665,10 +7672,6 @@ async def slash_top5(
     manches: app_commands.Range[int, 1, 8] = 3,
     temps: app_commands.Range[int, 30, 600] = 120
 ):
-    # Commande réservée aux orgas : aux autres on ne dévoile rien.
-    if not is_staff(interaction.user):
-        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
-        return
     role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
@@ -8055,8 +8058,7 @@ def devine_texte_indices(joueur: dict, nb: int) -> str:
     return "\n\n".join(f"**Indice {i + 1}** *(vaut {DEVINE_POINTS[i]} pt{'s' if DEVINE_POINTS[i] > 1 else ''})* — {joueur['indices'][i]}" for i in range(nb))
 
 
-@bot.tree.command(name="devine", description="🕵️ Devine le joueur : 4 indices (organisateurs uniquement)")
-@app_commands.default_permissions(manage_messages=True)
+@bot.tree.command(name="devine", description="🕵️ Devine le joueur : 4 indices")
 @app_commands.guild_only()
 @app_commands.describe(
     role="Rôle dont les membres sont proposés d'un clic (optionnel)",
@@ -8069,10 +8071,6 @@ async def slash_devine(
     manches: app_commands.Range[int, 1, 10] = 3,
     temps: app_commands.Range[int, 10, 90] = 15
 ):
-    # Commande réservée aux orgas : aux autres on ne dévoile rien.
-    if not is_staff(interaction.user):
-        await interaction.response.send_message("⛔ Tu n'as pas la permission d'utiliser cette commande.", ephemeral=True)
-        return
     role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
