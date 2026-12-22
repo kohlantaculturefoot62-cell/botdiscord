@@ -650,7 +650,7 @@ JEUX_REGLES = {
         "• Tu as **15 s** par indice (réglable) ; si tout le monde a répondu ou passé, on passe tout de suite au suivant.\n"
         "• Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
         "• Le nom de famille ou un surnom connu suffit, les petites fautes sont tolérées."),
-    "codenames": ("⚽🕵️ Codenames foot",
+    "codenames": ("🔍 Codenames foot",
         "Chaque joueur a **sa propre grille** de 16 mots de foot que lui seul voit : **8 🟥**, **5 ⬜**, **3 ⬛**. Il est **espion** sur sa grille et **agent** sur celles des autres. **2 tours**, avec de nouvelles grilles au tour 2 ; les points s'additionnent.\n\n"
         "**1. L'indice** — Clique sur **Ma grille** (privé), puis **Envoyer mon indice** : **un seul mot + un nombre** de 1 à 8 (ex. « Barça 3 »). Ce ne peut pas être un mot de la grille ni une partie d'un mot de la grille. L'indice est **définitif**.\n"
         "**2. Les agents** — Les grilles se jouent une par une : clique sur des mots pour trouver les 🟥, en privé. Chaque mot est révélé tout de suite, rien qu'à toi. Tu ne peux pas t'arrêter tout seul. Ton tour s'arrête quand tu as trouvé autant de 🟥 que le nombre de l'indice, au **1er ⬛**, ou au **2e ⬜** (pas forcément d'affilée).\n\n"
