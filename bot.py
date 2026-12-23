@@ -539,7 +539,7 @@ async def slash_expulser(interaction: discord.Interaction, membre: discord.Membe
 # /jeux        : liste des jeux
 # /totem       : devine le nombre secret (plus haut / plus bas)
 # /qui_a_dit   : devine qui a écrit une phrase tirée de salons au hasard
-# /qui_a_dit_spectateurs : idem, avec tous les salons visibles par les spectateurs
+# /qui_a_dit : phrases de tous les salons (secrets inclus)
 # /rapidite    : le premier à cliquer sur le bouton gagne
 # /anagramme   : remets les lettres dans l'ordre
 # /duel        : pierre-feuille-machette entre deux joueurs
@@ -598,8 +598,7 @@ JEUX_REGLES = {
         "Je pioche une **phrase écrite sur le serveur** et tu dois deviner **qui l'a écrite**.\n"
         "• Vote avec les **boutons** (les candidats et les éliminés sont proposés).\n"
         "• 3 manches par défaut, **30 s** pour voter à chaque fois (réglable).\n"
-        "• **1 point** par bonne réponse. Les phrases ne se répètent jamais.\n"
-        "• `/qui_a_dit_spectateurs` : même jeu avec les salons que les spectateurs voient (à lancer dans un salon des spectateurs)."),
+        "• **1 point** par bonne réponse. Les phrases viennent de **tous les salons** et ne se répètent jamais (`/reset_citations` pour les remettre en jeu)."),
     "rapidite": ("⚡ Rapidité",
         "Un bouton gris apparaît : il devient **vert** au bout d'un délai aléatoire.\n"
         "• Clique dessus **le plus vite possible** une fois vert (avant, ça ne compte pas).\n"
@@ -715,8 +714,7 @@ async def slash_jeux(interaction: discord.Interaction):
         description=(
             "**Classiques**\n"
             "🗿 `/totem` — Devine le nombre secret avant les autres\n"
-            "🕵️ `/qui_a_dit` — Qui a dit cette phrase ? (citations tirées des salons)\n"
-            "👁️ `/qui_a_dit_spectateurs` — Idem, mais avec les salons secrets (réservé aux spectateurs)\n"
+            "🕵️ `/qui_a_dit` — Qui a dit cette phrase ? (citations tirées de tous les salons)\n"
             "⚡ `/rapidite` — Le plus rapide à cliquer gagne\n"
             "🔤 `/anagramme` — Remets les lettres dans l'ordre\n"
             "⚔️ `/duel` — Pierre-Feuille-Machette contre un autre joueur\n\n"
@@ -956,14 +954,7 @@ class QuiADitView(View):
         self.add_item(self.select)
 
     async def on_vote(self, interaction: discord.Interaction):
-        if self.voter_role_ids is not None:
-            user = interaction.user
-            autorise = is_staff(user) or any(r.id in self.voter_role_ids for r in user.roles)
-            if not autorise:
-                await interaction.response.send_message(
-                    "⛔ Seuls les spectateurs, les orgas et les admins peuvent voter ici.", ephemeral=True
-                )
-                return
+        # Le jeu est fini : tout le monde peut voter (plus de restriction de rôle).
         self.votes[interaction.user.id] = int(interaction.data["values"][0])
         await interaction.response.send_message(
             "🗳️ Vote enregistré ! Tu peux le changer jusqu'à la fin du temps imparti.", ephemeral=True
@@ -971,7 +962,7 @@ class QuiADitView(View):
 
 
 async def lancer_qui_a_dit(interaction: discord.Interaction, manches: int, temps: int, salon, spectateurs: bool):
-    """Moteur commun de /qui_a_dit (normal) et /qui_a_dit_spectateurs (accès à tout ce que voient les spectateurs)."""
+    """Moteur de /qui_a_dit (phrases de tous les salons, secrets inclus)."""
     guild = interaction.guild
     candidat_role = guild.get_role(CANDIDAT_ROLE_ID)
     if not candidat_role:
@@ -987,21 +978,7 @@ async def lancer_qui_a_dit(interaction: discord.Interaction, manches: int, temps
                 ephemeral=True
             )
             return
-        # Réservé aux spectateurs, orgas et admins (le contenu des salons secrets ne doit pas fuiter vers les candidats)
-        staff = is_staff(interaction.user)
-        if not staff and spectateur_role not in interaction.user.roles:
-            await interaction.response.send_message("⛔ Ce jeu est réservé aux **spectateurs**, orgas et admins.", ephemeral=True)
-            return
-        # Le jeu ne doit pas se lancer dans un salon lisible par les candidats (sauf pour les orgas/admins)
-        if not staff and interaction.channel.permissions_for(candidat_role).read_messages:
-            await interaction.response.send_message(
-                "⛔ Lance ce jeu dans un salon que les candidats ne peuvent pas voir (salon des spectateurs).",
-                ephemeral=True
-            )
-            return
-        if salon and not salon.permissions_for(spectateur_role).read_messages:
-            await interaction.response.send_message("⛔ Les spectateurs n'ont pas accès à ce salon.", ephemeral=True)
-            return
+        # Le jeu est fini : plus aucune restriction (ni de rôle, ni de salon) ; il se lance où on veut.
     else:
         # Si un salon précis est demandé, il ne doit pas être secret
         if salon and (salon.category_id in QUOTE_EXCLUDED_CATEGORY_IDS or salon.id == ADMIN_LOG_CHANNEL_ID):
@@ -1021,7 +998,7 @@ async def lancer_qui_a_dit(interaction: discord.Interaction, manches: int, temps
     if not await reserver_salon(interaction):
         return
 
-    titre_jeu = "QUI A DIT ÇA ? (SPECTATEURS)" if spectateurs else "QUI A DIT ÇA ?"
+    titre_jeu = "QUI A DIT ÇA ?"
     await interaction.response.send_message(
         f"🕵️ **{titre_jeu}** — {manches} manche(s), {temps}s pour voter à chaque fois.\n"
         "Je cherche des phrases dans les salons du serveur... 🔎"
@@ -1089,7 +1066,7 @@ async def lancer_qui_a_dit(interaction: discord.Interaction, manches: int, temps
         ))
 
 
-@bot.tree.command(name="qui_a_dit", description="🕵️ Devine qui a prononcé une phrase tirée des salons du serveur")
+@bot.tree.command(name="qui_a_dit", description="🕵️ Devine qui a prononcé une phrase tirée de tous les salons du serveur")
 @app_commands.describe(
     manches="Nombre de phrases (défaut : 3)",
     temps="Secondes pour voter à chaque manche (défaut : 30)",
@@ -1101,22 +1078,7 @@ async def slash_qui_a_dit(
     temps: app_commands.Range[int, 10, 120] = 30,
     salon: discord.TextChannel = None
 ):
-    await lancer_qui_a_dit(interaction, manches, temps, salon, spectateurs=False)
-
-
-@bot.tree.command(name="qui_a_dit_spectateurs", description="👁️ Qui a dit ça ? Version spectateurs : phrases de tous les salons que les spectateurs voient")
-@app_commands.describe(
-    manches="Nombre de phrases (défaut : 3)",
-    temps="Secondes pour voter à chaque manche (défaut : 30)",
-    salon="Piocher uniquement dans ce salon (optionnel)"
-)
-async def slash_qui_a_dit_spectateurs(
-    interaction: discord.Interaction,
-    manches: app_commands.Range[int, 1, 10] = 3,
-    temps: app_commands.Range[int, 10, 120] = 30,
-    salon: discord.TextChannel = None
-):
-    await lancer_qui_a_dit(interaction, manches, temps, salon, spectateurs=True)
+    await lancer_qui_a_dit(interaction, manches, temps, salon, spectateurs=True)      # une seule version : phrases de tous les salons
 
 
 @bot.tree.command(name="reset_citations", description="Remet à zéro la liste des phrases déjà utilisées dans /qui_a_dit")
