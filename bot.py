@@ -646,7 +646,7 @@ JEUX_REGLES = {
         "• Stats anciennes et vérifiées uniquement. 3 manches, 120 secondes par défaut."),
     "devine": ("🕵️ Devine le joueur",
         "Je raconte la **carrière d'un joueur de foot de façon détournée**, en **4 indices** donnés **un par un**.\n"
-        "• Le lanceur choisit les joueurs, puis chacun clique sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer** à chaque indice. **Une fois validée, ta réponse est définitive.**\n"
+        "• **Ouvert à tous** : tu rejoins en cliquant sur **✍️ Répondre** (réponse privée) ou **⏭️ Passer**. Tu n'as droit qu'à **UNE seule réponse par joueur à deviner** (juste ou fausse) : tu peux **Passer** pour attendre un indice de plus, mais plus l'indice est tardif, moins ça rapporte.\n"
         "• Tu as **15 s** par indice (réglable) ; si tout le monde a répondu ou passé, on passe tout de suite au suivant.\n"
         "• Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
         "• Le nom de famille ou un surnom connu suffit, les petites fautes sont tolérées."),
@@ -8242,6 +8242,7 @@ class DevineManche:
         self.joueur = joueur
         self.joueurs = joueurs                       # partagé entre les manches : se remplit quand on clique
         self.attendus = set()
+        self.a_repondu = set()    # ceux qui ont déjà tenté leur UNE réponse pour ce joueur (juste ou fausse)
         self.trouve = {}          # uid -> index de l'indice où il a trouvé (0 à 3)
         self.etat = {}            # uid -> "rep" / "passer" pour l'indice en cours
         self.indice = 0
@@ -8256,13 +8257,13 @@ class DevineManche:
         self.ouvert = True
 
     def verifier_fin(self):
-        if self.attendus and all(u in self.trouve or u in self.etat for u in self.attendus):
+        if self.attendus and all(u in self.trouve or u in self.etat or u in self.a_repondu for u in self.attendus):
             self.evt.set()
 
 
 class DevineModal(discord.ui.Modal):
     def __init__(self, manche: DevineManche):
-        super().__init__(title="Ta réponse (définitive)")
+        super().__init__(title="Ta réponse")
         self.manche = manche
         self.indice_ouvert = manche.indice
         self.champ = discord.ui.TextInput(label="Quel est ce joueur ?", max_length=60, required=True)
@@ -8274,19 +8275,20 @@ class DevineModal(discord.ui.Modal):
         if not m.ouvert or m.indice != self.indice_ouvert:
             await interaction.response.send_message("⌛ Trop tard, cet indice est terminé.", ephemeral=True)
             return
-        if uid in m.trouve or uid in m.etat:
-            await interaction.response.send_message("🔒 Tu as déjà répondu à cet indice.", ephemeral=True)
+        if uid in m.trouve or uid in m.etat or uid in m.a_repondu:
+            await interaction.response.send_message("🔒 Tu as déjà répondu (ou passé) pour cet indice, ou tu as déjà donné ta seule réponse pour ce joueur.", ephemeral=True)
             return
         texte = self.champ.value
         if devine_nettoyer(texte) in DEVINE_AMBIGUS:
             await interaction.response.send_message("🤔 Trop vague : précise le nom (ou le prénom). Ta réponse n'est **pas** validée, tu peux réessayer.", ephemeral=True)
             return
-        m.etat[uid] = "rep"
+        m.a_repondu.add(uid)
         if devine_est_bon(m.joueur, texte):
+            m.etat[uid] = "rep"
             m.trouve[uid] = m.indice
             await interaction.response.send_message(f"✅ **Bonne réponse !** Tu gagnes **{DEVINE_POINTS[m.indice]} pt(s)**. Chut, ne dis rien aux autres !", ephemeral=True)
         else:
-            await interaction.response.send_message("❌ Raté... ta réponse est verrouillée pour cet indice. Tu pourras retenter au prochain.", ephemeral=True)
+            await interaction.response.send_message("❌ Raté... tu as utilisé ta **seule réponse** pour ce joueur. Attends le suivant !", ephemeral=True)
         m.verifier_fin()
 
 
@@ -8303,8 +8305,11 @@ class DevineView(View):
         if interaction.user.id in m.trouve:
             await interaction.response.send_message("✅ Tu as déjà trouvé, attends les autres.", ephemeral=True)
             return False
+        if interaction.user.id in m.a_repondu:
+            await interaction.response.send_message("🔒 Tu as déjà donné ta réponse pour ce joueur, tu n'as droit qu'à une seule.", ephemeral=True)
+            return False
         if interaction.user.id in m.etat:
-            await interaction.response.send_message("🔒 Tu as déjà répondu à cet indice, ton choix est définitif.", ephemeral=True)
+            await interaction.response.send_message("🔒 Tu as déjà passé cet indice, ton choix est définitif.", ephemeral=True)
             return False
         m.joueurs.add(interaction.user.id)
         return True
@@ -8348,7 +8353,7 @@ async def slash_devine(
         await channel.send(
             "🕵️ **DEVINE LE JOUEUR** — on raconte la carrière d'un joueur de foot **de façon détournée**.\n"
             f"• Je donne **4 indices, un par un** ({temps}s pour répondre à chacun). Clique sur **✍️ Répondre** (ta réponse reste privée) ou **⏭️ Passer**.\n"
-            "• 🔒 **Une fois validée, ta réponse est définitive.** Si tout le monde a répondu ou passé, on passe tout de suite à l'indice suivant.\n"
+            "• ☝️ **Une seule réponse par joueur à deviner** (juste ou fausse) : choisis bien ton moment, plus l'indice est tardif moins ça rapporte. **⏭️ Passer** = tu attends l'indice suivant. Si tout le monde a répondu ou passé, on passe tout de suite à l'indice suivant.\n"
             "• 🏆 Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
             f"• {manches} joueur(s) à trouver.\n\n"
             "👋 **Ouvert à tous** : pas d'inscription, tu rejoins en cliquant sur **Répondre** ou **Passer**, quand tu veux.")
@@ -8372,7 +8377,7 @@ async def slash_devine(
                     await msg.edit(view=None)
                 except discord.HTTPException:
                     pass
-                if m.joueurs and all(u in m.trouve for u in m.joueurs):
+                if m.joueurs and all(u in m.trouve or u in m.a_repondu for u in m.joueurs):
                     break
             gagnants = []
             for uid, idx in sorted(m.trouve.items(), key=lambda x: x[1]):
