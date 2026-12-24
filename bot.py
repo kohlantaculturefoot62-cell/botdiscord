@@ -670,7 +670,7 @@ JEUX_REGLES = {
         "**Points de manche** : 🥇 **3** · 🥈 **1** · 🥉 **0**. Qui dépasse passe derrière ceux qui ne dépassent pas ; entre deux qui dépassent, le plus petit total passe devant. Égalité : les points sont partagés (2 pts chacun pour 2 ex æquo 1ers, 0,5 pt pour 2 ex æquo 2es).\n"
         "**3 manches**, un joueur différent commence à chaque fois. Le plus de points gagne ; départage : manches gagnées seul, puis manches gagnées, puis plus gros écarts."),
     "burgerquiz": ("🍔 Burger Quiz foot",
-        "Chacun pour soi. Le bot pose **15 questions** (5 par thème, **3 thèmes mélangés**) et tu réponds avec **3 boutons** :\n"
+        "Chacun pour soi, **ouvert à tous** : pas d'inscription, tu rejoins en cliquant sur une réponse (même en cours de partie). Le bot pose **15 questions** (5 par thème, **3 thèmes mélangés**) et tu réponds avec **3 boutons** :\n"
         "• **Joueur, entraîneur ou les 2 ?** (professionnel) — ex. Zidane → les 2\n"
         "• **A joué en Ligue 1, Ligue 2 ou les 2 ?** — ex. Sadio Mané → Ligue 2\n"
         "• **J'ai joué avec Falcao et Higuaín** : Falcao, Higuaín ou les 2 ?\n\n"
@@ -6852,25 +6852,26 @@ def bq_oublier(channel_id: int):
 
 
 class BQPartie:
-    def __init__(self, channel, joueurs, lanceur, temps=BQ_TEMPS, questions=None):
+    def __init__(self, channel, lanceur, temps=BQ_TEMPS, questions=None):
         self.channel = channel
-        self.joueurs = joueurs                       # membres
         self.lanceur = lanceur                       # id du lanceur
         self.temps = temps
         self.questions = questions if questions is not None else bq_tirer_questions()
         self.i = 0                                   # question en cours
-        self.scores = {m.id: 0 for m in joueurs}
+        self.noms = {}                               # uid -> pseudo : n'importe qui rejoint en répondant
+        self.scores = {}
 
     def sauver(self):
         data = bq_charger_tout()
-        data[str(self.channel.id)] = {"joueurs": [m.id for m in self.joueurs], "lanceur": self.lanceur, "temps": self.temps,
+        data[str(self.channel.id)] = {"noms": {str(k): v for k, v in self.noms.items()}, "lanceur": self.lanceur, "temps": self.temps,
                                       "questions": self.questions, "i": self.i, "scores": {str(k): v for k, v in self.scores.items()}}
         bq_ecrire_tout(data)
 
     @classmethod
-    def depuis_dict(cls, channel, joueurs, d):
-        p = cls(channel, joueurs, d["lanceur"], d["temps"], d["questions"])
+    def depuis_dict(cls, channel, d):
+        p = cls(channel, d["lanceur"], d["temps"], d["questions"])
         p.i = d["i"]
+        p.noms = {int(k): v for k, v in d.get("noms", {}).items()}
         p.scores = {int(k): v for k, v in d["scores"].items()}
         return p
 
@@ -6880,7 +6881,7 @@ class BQView(View):
     def __init__(self, partie, theme):
         super().__init__(timeout=partie.temps + 30)
         self.partie = partie
-        self.ids = {m.id for m in partie.joueurs}
+        self.attendus = set(partie.noms)             # les joueurs déjà dans la partie : on n'attend qu'eux pour finir plus tôt
         self.reponses = {}                           # uid -> (choix, secondes)
         self.t0 = time.monotonic()
         self.tous = asyncio.Event()
@@ -6892,13 +6893,14 @@ class BQView(View):
                 uid = interaction.user.id
                 if BQ_PARTIES.get(self.partie.channel.id) is not self.partie or self.ferme:
                     return await interaction.response.send_message("⌛ Cette question est terminée.", ephemeral=True)
-                if uid not in self.ids:
-                    return await interaction.response.send_message("👀 Tu ne joues pas cette partie.", ephemeral=True)
                 if uid in self.reponses:
                     return await interaction.response.send_message("🔒 Ta réponse est déjà enregistrée (elle est définitive).", ephemeral=True)
                 self.reponses[uid] = (cle, time.monotonic() - self.t0)
-                await interaction.response.send_message("✅ Réponse enregistrée !", ephemeral=True)
-                if len(self.reponses) >= len(self.ids):
+                nouveau = uid not in self.partie.noms
+                self.partie.noms[uid] = interaction.user.display_name
+                self.partie.scores.setdefault(uid, 0)
+                await interaction.response.send_message(("🎉 Tu rejoins la partie ! " if nouveau else "") + "✅ Réponse enregistrée !", ephemeral=True)
+                if self.attendus and self.attendus <= set(self.reponses):
                     self.tous.set()
             b.callback = cb
             self.add_item(b)
@@ -6935,12 +6937,13 @@ async def bq_arreter(partie, texte="⏹ Burger Quiz arrêté."):
 
 async def bq_derouler(partie):
     ch = partie.channel
-    noms = {m.id: m.display_name for m in partie.joueurs}
+    noms = partie.noms
     medailles = {1: "🥇", 2: "🥈", 3: "🥉"}
     while partie.i < len(partie.questions):
         t, idx = partie.questions[partie.i]
         theme = BQ_THEMES[t]
         nom, bonne = theme["items"][idx]
+        attendus = set(partie.noms)
         reponses = await bq_poser_question(partie, theme, nom)
         gains, rapide = bq_points(reponses, bonne)
         for uid, g_ in gains.items():
@@ -6949,7 +6952,7 @@ async def bq_derouler(partie):
         libelle = libs.get(bonne, bonne)
         justes = [uid for uid in sorted(gains, key=lambda u: reponses[u][1])]
         faux = [uid for uid in reponses if uid not in gains]
-        absents = [m.id for m in partie.joueurs if m.id not in reponses]
+        absents = [u for u in partie.noms if u not in reponses and u in attendus]
         lignes = [f"✅ La réponse était **{libelle}** ({nom})."]
         for uid in justes:
             lignes.append(f"• **{noms[uid]}** ✅ {reponses[uid][1]:.1f} s" + (f" ⚡ **+{BQ_BONUS_RAPIDE}** (le plus rapide)" if uid == rapide else ""))
@@ -6966,6 +6969,11 @@ async def bq_derouler(partie):
             await asyncio.sleep(4)
     fin = bq_classement(partie.scores)
     lignes = [f"{medailles.get(r, '▫️')} **{noms[u]}** — **{p}** pt{'s' if p > 1 else ''}" for u, p, r in fin]
+    if not fin:
+        await ch.send("🍔 Burger Quiz terminé : personne n'a joué…")
+        BQ_PARTIES.pop(ch.id, None)
+        bq_oublier(ch.id)
+        return
     tete = [r for _, _, r in fin].count(1)
     await ch.send(embed=discord.Embed(title="🍔 Burger Quiz — classement final", color=discord.Color.gold(),
                                       description="\n".join(lignes) + ("\n\n🤝 Égalité en tête !" if tete > 1 else f"\n\n👑 **{noms[fin[0][0]]}** remporte le Burger Quiz !")))
@@ -6996,11 +7004,7 @@ async def bq_reprendre(bot_instance):
     for cid, d in list(bq_charger_tout().items()):
         try:
             channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
-            joueurs = []
-            for uid in d["joueurs"]:
-                mb = channel.guild.get_member(uid) or await channel.guild.fetch_member(uid)
-                joueurs.append(mb)
-            partie = BQPartie.depuis_dict(channel, joueurs, d)
+            partie = BQPartie.depuis_dict(channel, d)
         except Exception as e:
             print(f"⚠️ Burger Quiz non repris (salon {cid}) : {e}")
             bq_oublier(int(cid))
@@ -7010,7 +7014,7 @@ async def bq_reprendre(bot_instance):
         parties_en_cours.add(channel.id)
         BQ_PARTIES[channel.id] = partie
         try:
-            await channel.send("♻️ **Le bot a redémarré : le Burger Quiz reprend à la question en cours.**\n" + " ".join(j.mention for j in joueurs))
+            await channel.send("♻️ **Le bot a redémarré : le Burger Quiz reprend à la question en cours.**")
         except discord.HTTPException:
             pass
         parties_taches[channel.id] = (asyncio.create_task(bq_executer(partie)), d["lanceur"])
@@ -7019,26 +7023,22 @@ async def bq_reprendre(bot_instance):
 
 @bot.tree.command(name="burgerquiz", description="🍔 Burger Quiz foot : joueur/entraîneur, Ligue 1/2, Falcao/Higuaín (3 thèmes mélangés)")
 @app_commands.guild_only()
-@app_commands.describe(role="(Optionnel) rôle dont tu pourras ajouter les membres d'un clic",
-                       par_theme=f"Questions par thème (défaut : {BQ_PAR_THEME})",
+@app_commands.describe(par_theme=f"Questions par thème (défaut : {BQ_PAR_THEME})",
                        temps=f"Secondes pour répondre à chaque question (défaut : {BQ_TEMPS})")
-async def slash_burgerquiz(interaction: discord.Interaction, role: discord.Role = None,
+async def slash_burgerquiz(interaction: discord.Interaction,
                            par_theme: app_commands.Range[int, 1, 15] = BQ_PAR_THEME,
                            temps: app_commands.Range[int, 5, 60] = BQ_TEMPS):
-    role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     try:
-        joueurs = await jeu_choisir_joueurs(interaction, "🍔 **Burger Quiz** — qui joue ?", [], role_membres, 2, None)
-        if joueurs is None:
-            return
-        partie = BQPartie(channel, joueurs, interaction.user.id, temps, bq_tirer_questions(par_theme))
+        await interaction.response.send_message("🍔 Burger Quiz lancé !", ephemeral=True)
+        partie = BQPartie(channel, interaction.user.id, temps, bq_tirer_questions(par_theme))
         BQ_PARTIES[channel.id] = partie
         partie.sauver()
         await channel.send(
             "🍔 **BURGER QUIZ FOOT** 🍔\n"
-            f"Joueurs : {' · '.join(j.mention for j in joueurs)}\n"
+            "👋 **Ouvert à tous** : pas d'inscription, tu rejoins en cliquant sur une réponse, quand tu veux (même en cours de partie).\n"
             f"• **{len(partie.questions)} questions**, 3 thèmes **mélangés** : *joueur / entraîneur / les 2*, *Ligue 1 / Ligue 2 / les 2*, *« j'ai joué avec Falcao et Higuaín »*.\n"
             f"• Chaque question : **3 boutons**, **{temps} s**. Ta 1re réponse est **définitive** et secrète jusqu'à la fin.\n"
             f"• **+1 point** par bonne réponse, et **+{BQ_BONUS_RAPIDE} point** pour le plus rapide des bonnes réponses.\n"
@@ -7937,27 +7937,21 @@ def top5_embed_resultat(manche, numero, total, gains):
 @bot.tree.command(name="top5", description="5️⃣ Top 5 à l'aveugle : classe 5 joueurs donnés un par un")
 @app_commands.guild_only()
 @app_commands.describe(
-    role="Rôle dont les membres sont proposés d'un clic (optionnel)",
     manches="Nombre de manches (défaut : 3)",
     temps="Secondes par manche (défaut : 120)"
 )
 async def slash_top5(
     interaction: discord.Interaction,
-    role: discord.Role = None,
     manches: app_commands.Range[int, 1, 8] = 3,
     temps: app_commands.Range[int, 30, 600] = 120
 ):
-    role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     scores = {}
     stats = random.sample(TOP5_STATS, min(manches, len(TOP5_STATS)))
     try:
-        membres = await jeu_choisir_joueurs(interaction, "5️⃣ **Top 5 à l'aveugle**", [], role_membres, 1, 25)
-        if membres is None:
-            return
-        joueurs_ids = {m.id for m in membres}
+        await interaction.response.send_message("5️⃣ Top 5 lancé !", ephemeral=True)
         await channel.send(
             f"5️⃣ **TOP 5 À L'AVEUGLE** — {len(stats)} manche(s), {temps}s chacune.\n"
             "Je donne une **stat** (ex. « les joueurs avec le plus de matchs à Liverpool »). Je te donne **5 joueurs** qui ne sont **pas forcément le top 5** de cette stat "
@@ -7966,9 +7960,9 @@ async def slash_top5(
             "🎮 Clique sur **Jouer cette manche** : ta feuille s'ouvre **en privé** (tout le monde joue en même temps, dans le même ordre).\n"
             "🏆 **Tout bon : 10 pts** · 2 erreurs : **7 pts** · 3 erreurs : **5 pts** · 4 erreurs : **3 pts** · 5 erreurs : **0 pt**. "
             "Pas fini à temps = 0 pt. Le lanceur (ou un orga) peut révéler plus tôt avec le bouton ⏹️.\n"
-            "👥 Joueurs : " + ", ".join(f"<@{u}>" for u in joueurs_ids))
+            "👋 **Ouvert à tous** : pas d'inscription, tu rejoins en cliquant sur **Jouer cette manche**, quand tu veux.")
         for numero, stat in enumerate(stats, start=1):
-            manche = Top5Manche(stat, time.time() + temps, interaction.user.id, joueurs_ids)
+            manche = Top5Manche(stat, time.time() + temps, interaction.user.id, None)
             vue = Top5JouerView(manche)
             msg = await channel.send(embed=discord.Embed(
                 title=f"5️⃣ Manche {numero}/{len(stats)}",
@@ -7986,7 +7980,7 @@ async def slash_top5(
             except discord.HTTPException:
                 pass
             gains = {}
-            for uid in joueurs_ids:
+            for uid in list(manche.joueurs):
                 gains[uid] = top5_points(manche.erreurs(uid)) if manche.termine(uid) else 0
                 scores[uid] = scores.get(uid, 0) + gains[uid]
             await channel.send(embed=top5_embed_resultat(manche, numero, len(stats), gains))
@@ -8246,7 +8240,8 @@ def devine_est_bon(joueur: dict, reponse: str) -> bool:
 class DevineManche:
     def __init__(self, joueur: dict, joueurs: set):
         self.joueur = joueur
-        self.joueurs = set(joueurs)
+        self.joueurs = joueurs                       # partagé entre les manches : se remplit quand on clique
+        self.attendus = set()
         self.trouve = {}          # uid -> index de l'indice où il a trouvé (0 à 3)
         self.etat = {}            # uid -> "rep" / "passer" pour l'indice en cours
         self.indice = 0
@@ -8256,11 +8251,12 @@ class DevineManche:
     def nouvel_indice(self, i: int):
         self.indice = i
         self.etat = {}
+        self.attendus = set(self.joueurs)            # on n'attend (pour finir plus tôt) que ceux déjà dans la partie
         self.evt = asyncio.Event()
         self.ouvert = True
 
     def verifier_fin(self):
-        if all(u in self.trouve or u in self.etat for u in self.joueurs):
+        if self.attendus and all(u in self.trouve or u in self.etat for u in self.attendus):
             self.evt.set()
 
 
@@ -8301,9 +8297,6 @@ class DevineView(View):
 
     async def _verif(self, interaction: discord.Interaction) -> bool:
         m = self.manche
-        if interaction.user.id not in m.joueurs:
-            await interaction.response.send_message("⛔ Tu n'as pas rejoint cette partie.", ephemeral=True)
-            return False
         if not m.ouvert:
             await interaction.response.send_message("⌛ Cet indice est terminé.", ephemeral=True)
             return False
@@ -8313,6 +8306,7 @@ class DevineView(View):
         if interaction.user.id in m.etat:
             await interaction.response.send_message("🔒 Tu as déjà répondu à cet indice, ton choix est définitif.", ephemeral=True)
             return False
+        m.joueurs.add(interaction.user.id)
         return True
 
     @discord.ui.button(label="Répondre", emoji="✍️", style=discord.ButtonStyle.primary)
@@ -8336,33 +8330,28 @@ def devine_texte_indices(joueur: dict, nb: int) -> str:
 @bot.tree.command(name="devine", description="🕵️ Devine le joueur : 4 indices")
 @app_commands.guild_only()
 @app_commands.describe(
-    role="Rôle dont les membres sont proposés d'un clic (optionnel)",
     manches="Nombre de joueurs à deviner (défaut : 3)",
     temps="Secondes par indice (défaut : 15)"
 )
 async def slash_devine(
     interaction: discord.Interaction,
-    role: discord.Role = None,
     manches: app_commands.Range[int, 1, 10] = 3,
     temps: app_commands.Range[int, 10, 90] = 15
 ):
-    role_membres = [m for m in (role.members if role else []) if not m.bot]
     if not await reserver_salon(interaction):
         return
     channel = interaction.channel
     scores = {}
     try:
-        membres = await jeu_choisir_joueurs(interaction, "🕵️ **Devine le joueur**", [], role_membres, 1, 25)
-        if membres is None:
-            return
-        joueurs = {m.id for m in membres}
+        await interaction.response.send_message("🕵️ Devine le joueur lancé !", ephemeral=True)
+        joueurs = set()                               # se remplit tout seul : on rejoint en répondant ou en passant
         await channel.send(
             "🕵️ **DEVINE LE JOUEUR** — on raconte la carrière d'un joueur de foot **de façon détournée**.\n"
             f"• Je donne **4 indices, un par un** ({temps}s pour répondre à chacun). Clique sur **✍️ Répondre** (ta réponse reste privée) ou **⏭️ Passer**.\n"
             "• 🔒 **Une fois validée, ta réponse est définitive.** Si tout le monde a répondu ou passé, on passe tout de suite à l'indice suivant.\n"
             "• 🏆 Trouvé à l'indice 1 : **5 pts** · indice 2 : **3 pts** · indice 3 : **2 pts** · indice 4 : **1 pt**.\n"
             f"• {manches} joueur(s) à trouver.\n\n"
-            "👥 Joueurs : " + ", ".join(f"<@{u}>" for u in joueurs))
+            "👋 **Ouvert à tous** : pas d'inscription, tu rejoins en cliquant sur **Répondre** ou **Passer**, quand tu veux.")
         choisis = random.sample(DEVINE_JOUEURS, min(manches, len(DEVINE_JOUEURS)))
         for numero, joueur in enumerate(choisis, start=1):
             m = DevineManche(joueur, joueurs)
@@ -8383,7 +8372,7 @@ async def slash_devine(
                     await msg.edit(view=None)
                 except discord.HTTPException:
                     pass
-                if all(u in m.trouve for u in m.joueurs):
+                if m.joueurs and all(u in m.trouve for u in m.joueurs):
                     break
             gagnants = []
             for uid, idx in sorted(m.trouve.items(), key=lambda x: x[1]):
