@@ -8377,8 +8377,6 @@ async def slash_devine(
                     await msg.edit(view=None)
                 except discord.HTTPException:
                     pass
-                if m.joueurs and all(u in m.trouve or u in m.a_repondu for u in m.joueurs):
-                    break
             gagnants = []
             for uid, idx in sorted(m.trouve.items(), key=lambda x: x[1]):
                 scores[uid] = scores.get(uid, 0) + DEVINE_POINTS[idx]
