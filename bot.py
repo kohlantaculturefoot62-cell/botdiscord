@@ -108,6 +108,7 @@ class KohLantaBot(commands.Bot):
         await sqt_reprendre(self)
         await top10_reprendre(self)
         await bj_reprendre(self)
+        await bq_reprendre(self)
 
 bot = KohLantaBot()
 
@@ -668,6 +669,13 @@ JEUX_REGLES = {
         "**Une manche** : chacun reçoit **2 cartes**, puis décide à son tour de **tirer** ou de **s'arrêter** (un même buteur peut ressortir). On ne sait pas si on a dépassé avant le bilan, qui montre les cartes et les totaux sans le détail des buts.\n"
         "**Points de manche** : 🥇 **3** · 🥈 **1** · 🥉 **0**. Qui dépasse passe derrière ceux qui ne dépassent pas ; entre deux qui dépassent, le plus petit total passe devant. Égalité : les points sont partagés (2 pts chacun pour 2 ex æquo 1ers, 0,5 pt pour 2 ex æquo 2es).\n"
         "**3 manches**, un joueur différent commence à chaque fois. Le plus de points gagne ; départage : manches gagnées seul, puis manches gagnées, puis plus gros écarts."),
+    "burgerquiz": ("🍔 Burger Quiz foot",
+        "Chacun pour soi. Le bot pose **15 questions** (5 par thème, **3 thèmes mélangés**) et tu réponds avec **3 boutons** :\n"
+        "• **Joueur, entraîneur ou les 2 ?** (professionnel) — ex. Zidane → les 2\n"
+        "• **A joué en Ligue 1, Ligue 2 ou les 2 ?** — ex. Sadio Mané → Ligue 2\n"
+        "• **J'ai joué avec Falcao et Higuaín** : Falcao, Higuaín ou les 2 ?\n\n"
+        "**20 s** par question (réglable). Ta **1re réponse est définitive** et secrète jusqu'à la fin de la question.\n"
+        "**+1 point** par bonne réponse, et **+1 point** pour le **plus rapide** des bonnes réponses. Le plus de points gagne."),
     "squaretwist": ("🔲 Squaretwist (coopératif)",
         "**Jeu coopératif** : toute l'équipe cherche à retrouver, grâce aux indices, la **place** et l'**orientation** des cartes du carré de chaque joueur. **Un seul score d'équipe.**\n\n"
         "**Les indices** — Chaque joueur a un carré de **4 cartes** (2×2) avec un **mot sur chaque côté** de chaque carte, plus une **5ᵉ carte en trop**. "
@@ -728,7 +736,8 @@ async def slash_jeux(interaction: discord.Interaction):
             "🕵️ `/devine` — Devine le joueur : sa carrière racontée de travers, 4 indices\n"
             "⚽🕵️ `/codenames` — Codenames foot : chacun a sa grille, donne des indices et devine celles des autres (2 tours)\n"
             "🔟 `/top10` — Une phrase pour chaque nombre de 1 à 10, un meneur note\n"
-            "🃏 `/blackjack` — Black-jack de buteurs, 3 joueurs, 3 manches\n\n"
+            "🃏 `/blackjack` — Black-jack de buteurs, 3 joueurs, 3 manches\n"
+            "🍔 `/burgerquiz` — Burger Quiz foot : 3 thèmes mélangés, 3 boutons, le plus rapide gagne un bonus\n\n"
             "**🤝 Coopératif**\n"
             "🔲 `/squaretwist` — Retrouvez ensemble la place et l'orientation des cartes grâce aux indices (2 à 10 joueurs, celui qui lance choisit qui joue)\n\n"
             "🛑 `/arreter_jeu` — Arrête la partie en cours dans ce salon (lanceur ou orga)\n"
@@ -4125,14 +4134,15 @@ async def slash_codenames(
 @bot.tree.command(name="arreter_jeu", description="🛑 Arrête la partie en cours dans ce salon (lanceur ou orga)")
 async def slash_arreter_jeu(interaction: discord.Interaction):
     channel = interaction.channel
-    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES and channel.id not in T10_PARTIES and channel.id not in BJ_PARTIES:
+    if channel.id not in parties_en_cours and channel.id not in SQT_PARTIES and channel.id not in CODENAMES_PARTIES and channel.id not in T10_PARTIES and channel.id not in BJ_PARTIES and channel.id not in BQ_PARTIES:
         # rien en mémoire : une partie « fantôme » (bot redémarré, sauvegarde restée sur le disque) est nettoyée par un orga
-        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes() or str(channel.id) in top10_sauvegardes() or str(channel.id) in bj_charger_tout()
+        restes = str(channel.id) in codenames_charger_tout() or str(channel.id) in sqt_sauvegardes() or str(channel.id) in top10_sauvegardes() or str(channel.id) in bj_charger_tout() or str(channel.id) in bq_charger_tout()
         if restes and is_staff(interaction.user):
             codenames_oublier(channel.id)
             sqt_oublier(channel.id)
             top10_oublier(channel.id)
             bj_oublier(channel.id)
+            bq_oublier(channel.id)
             await interaction.response.send_message("🧹 Il n'y avait plus de partie active ici (le bot a redémarré) : j'ai nettoyé ce qui restait.")
         else:
             await interaction.response.send_message("ℹ️ Aucune partie en cours dans ce salon (si les boutons d'un ancien message ne répondent plus, "
@@ -4157,6 +4167,8 @@ async def slash_arreter_jeu(interaction: discord.Interaction):
     top10_oublier(channel.id)
     BJ_PARTIES.pop(channel.id, None)
     bj_oublier(channel.id)
+    BQ_PARTIES.pop(channel.id, None)
+    bq_oublier(channel.id)
     codenames_oublier(channel.id)                       # partie arrêtée volontairement : elle ne doit pas reprendre au prochain démarrage
     partie = CODENAMES_PARTIES.pop(channel.id, None)
     if partie is not None:
@@ -6738,6 +6750,307 @@ async def slash_poteau_annuler(interaction: discord.Interaction):
     poteau_sauver(interaction.guild.id, jeu)
     await interaction.response.defer()
     await poteau_envoyer_tableau(interaction.followup, interaction.guild, jeu, "↩️ **Dernier classement annulé.**")
+
+
+# ==========================================================
+# 🍔 BURGER QUIZ — « Sel ou poivre » foot : 3 thèmes mélangés, 3 boutons, chacun pour soi
+# ==========================================================
+BQ_FICHIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "burgerquiz_parties.json")
+BQ_PARTIES = {}                                    # salon -> partie en cours (recopiée dans BQ_FICHIER : survit à un redémarrage)
+BQ_PAR_THEME = 5                                   # questions tirées dans chaque thème
+BQ_TEMPS = 20                                      # secondes par question
+BQ_BONUS_RAPIDE = 1                                # point en plus pour le plus rapide des bonnes réponses
+
+BQ_THEMES = [
+    {"titre": "Joueur, entraîneur ou les 2 ? (professionnel)",
+     "choix": [("j", "Joueur", "🏃"), ("e", "Entraîneur", "📋"), ("d", "Les 2", "⚖️")],
+     "items": [
+         ("Zinedine Zidane", "d"), ("Brendan Rodgers", "e"), ("Guy Roux", "e"), ("Nani", "j"), ("Julian Nagelsmann", "e"),
+         ("Arsène Wenger", "d"), ("Carlos Tevez", "d"), ("Chicharito", "j"), ("Hervé Renard", "d"), ("Maurizio Sarri", "e"),
+         ("Luca Toni", "j"), ("Cambiasso", "j"), ("Andrés Iniesta", "d"), ("George Weah", "j"), ("Camoranesi", "d"),
+         ("Thomas Tuchel", "d"), ("Gérard Houllier", "e"), ("Landon Donovan", "d"), ("Marcelo Bielsa", "d"), ("Park Ji-sung", "j"),
+         ("Tim Cahill", "j"), ("Arjen Robben", "j"), ("Jorge Sampaoli", "e"), ("Keisuke Honda", "d"), ("Andreï Archavine", "j"),
+         ("Rafael Benítez", "d"), ("Roy Hodgson", "e"), ("Pascal Dupraz", "d"), ("Manuel Pellegrini", "d"), ("Nemanja Vidić", "j"),
+         ("André Villas-Boas", "e")]},
+    {"titre": "A joué en Ligue 1, Ligue 2 ou les 2 ?",
+     "choix": [("1", "Ligue 1", "🇫🇷"), ("2", "Ligue 2", "🥈"), ("d", "Les 2", "⚖️")],
+     "items": [
+         ("Nolan Roux", "d"), ("Andy Carroll", "2"), ("Sadio Mané", "2"), ("N'Golo Kanté", "d"), ("Anthony Le Tallec", "d"),
+         ("Marama Vahirua", "d"), ("Jérémy Toulalan", "1"), ("Yohan Mollo", "d"), ("Jérémy Mathieu", "1"), ("Ibrahima Konaté", "2"),
+         ("Blaise Matuidi", "d"), ("Néné", "1"), ("Yacine Adli", "1"), ("Kevin Gameiro", "d"), ("André Ayew", "d"),
+         ("Jordan Ayew", "1"), ("Yaya Sanogo", "d"), ("Sylvain Distin", "d"), ("Kalidou Koulibaly", "2"), ("Riyad Mahrez", "2"),
+         ("Angelos Charisteas", "1"), ("Younès Belhanda", "1"), ("Georges Mikautadze", "d"), ("Pierre-Emerick Aubameyang", "d"), ("Yoann Gourcuff", "1"),
+         ("Maxence Lacroix", "2"), ("Ferland Mendy", "d"), ("Naby Keïta", "2"), ("Marcus Thuram", "d"), ("Adil Rami", "1"),
+         ("Raphaël Varane", "1")]},
+    {"titre": "J'ai joué avec Radamel Falcao et Gonzalo Higuaín",
+     "choix": [("f", "Falcao", "🐯"), ("h", "Higuaín", "🐺"), ("d", "Les 2", "⚖️")],
+     "items": [
+         ("James Rodríguez", "f"), ("Carlos Tevez", "h"), ("Steven N'Zonzi", "f"), ("Eden Hazard", "d"), ("Duván Zapata", "d"),
+         ("Roberto Carlos", "h"), ("Dani Alves", "h"), ("Marcelo Gallardo", "d"), ("Diego Costa", "f"), ("Ricardo Carvalho", "d"),
+         ("Ángel Di María", "d"), ("Willian", "d"), ("Tiémoué Bakayoko", "d"), ("Pepe Reina", "h"), ("Hakan Çalhanoğlu", "h"),
+         ("Marcos Rojo", "d"), ("Alexis Sánchez", "f"), ("Rolando", "f"), ("Lavezzi", "h"), ("Hulk", "f"),
+         ("Corentin Jean", "d"), ("Jackson Martínez", "f"), ("David Ospina", "f"), ("Arda Turan", "f"), ("Javier Mascherano", "d"),
+         ("Álvaro Morata", "h"), ("Pedro", "d"), ("Fabinho", "d"), ("Nuri Şahin", "h"), ("Jorginho", "h"),
+         ("Thibaut Courtois", "f")]},
+]
+
+
+def bq_tirer_questions(par_theme=BQ_PAR_THEME):
+    """Tire `par_theme` questions dans chaque thème (sans répétition) et mélange le tout : [[thème, index], …]."""
+    qs = []
+    for t, th in enumerate(BQ_THEMES):
+        qs += [[t, i] for i in random.sample(range(len(th["items"])), min(par_theme, len(th["items"])))]
+    random.shuffle(qs)
+    return qs
+
+
+def bq_points(reponses, bonne):
+    """reponses : {uid: (choix, temps_en_s)}. Renvoie ({uid: points gagnés}, uid du plus rapide ou None)."""
+    justes = sorted((t, uid) for uid, (c, t) in reponses.items() if c == bonne)
+    gains = {uid: 1 for _, uid in justes}
+    rapide = justes[0][1] if justes else None
+    if rapide is not None:
+        gains[rapide] += BQ_BONUS_RAPIDE
+    return gains, rapide
+
+
+def bq_classement(scores):
+    """[(uid, points, rang)] trié ; les ex æquo ont le même rang."""
+    ordre = sorted(scores.items(), key=lambda x: -x[1])
+    res, rang, prec = [], 0, None
+    for k, (uid, pts) in enumerate(ordre):
+        if pts != prec:
+            rang = k + 1
+        res.append((uid, pts, rang))
+        prec = pts
+    return res
+
+
+def bq_charger_tout() -> dict:
+    try:
+        with open(BQ_FICHIER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def bq_ecrire_tout(data: dict):
+    try:
+        tmp = BQ_FICHIER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, BQ_FICHIER)
+    except OSError as e:
+        print(f"⚠️ Impossible de sauvegarder le Burger Quiz : {e}")
+
+
+def bq_oublier(channel_id: int):
+    data = bq_charger_tout()
+    if data.pop(str(channel_id), None) is not None:
+        bq_ecrire_tout(data)
+
+
+class BQPartie:
+    def __init__(self, channel, joueurs, lanceur, temps=BQ_TEMPS, questions=None):
+        self.channel = channel
+        self.joueurs = joueurs                       # membres
+        self.lanceur = lanceur                       # id du lanceur
+        self.temps = temps
+        self.questions = questions if questions is not None else bq_tirer_questions()
+        self.i = 0                                   # question en cours
+        self.scores = {m.id: 0 for m in joueurs}
+
+    def sauver(self):
+        data = bq_charger_tout()
+        data[str(self.channel.id)] = {"joueurs": [m.id for m in self.joueurs], "lanceur": self.lanceur, "temps": self.temps,
+                                      "questions": self.questions, "i": self.i, "scores": {str(k): v for k, v in self.scores.items()}}
+        bq_ecrire_tout(data)
+
+    @classmethod
+    def depuis_dict(cls, channel, joueurs, d):
+        p = cls(channel, joueurs, d["lanceur"], d["temps"], d["questions"])
+        p.i = d["i"]
+        p.scores = {int(k): v for k, v in d["scores"].items()}
+        return p
+
+
+class BQView(View):
+    """3 boutons de réponse ; la 1re réponse de chaque joueur est définitive (le temps de réponse sert au bonus de rapidité)."""
+    def __init__(self, partie, theme):
+        super().__init__(timeout=partie.temps + 30)
+        self.partie = partie
+        self.ids = {m.id for m in partie.joueurs}
+        self.reponses = {}                           # uid -> (choix, secondes)
+        self.t0 = time.monotonic()
+        self.tous = asyncio.Event()
+        self.ferme = False
+        for cle, libelle, emoji in theme["choix"]:
+            b = discord.ui.Button(label=libelle, emoji=emoji, style=discord.ButtonStyle.primary)
+
+            async def cb(interaction, cle=cle):
+                uid = interaction.user.id
+                if BQ_PARTIES.get(self.partie.channel.id) is not self.partie or self.ferme:
+                    return await interaction.response.send_message("⌛ Cette question est terminée.", ephemeral=True)
+                if uid not in self.ids:
+                    return await interaction.response.send_message("👀 Tu ne joues pas cette partie.", ephemeral=True)
+                if uid in self.reponses:
+                    return await interaction.response.send_message("🔒 Ta réponse est déjà enregistrée (elle est définitive).", ephemeral=True)
+                self.reponses[uid] = (cle, time.monotonic() - self.t0)
+                await interaction.response.send_message("✅ Réponse enregistrée !", ephemeral=True)
+                if len(self.reponses) >= len(self.ids):
+                    self.tous.set()
+            b.callback = cb
+            self.add_item(b)
+
+
+async def bq_poser_question(partie, theme, nom):
+    """Pose la question, attend les réponses (ou la fin du temps) et renvoie {uid: (choix, secondes)}."""
+    n = len(partie.questions)
+    emb = discord.Embed(title=f"🍔 Burger Quiz — question {partie.i + 1}/{n}",
+                        description=f"**{theme['titre']}**\n\n➡️ **{nom}**", color=discord.Color.orange())
+    emb.set_footer(text=f"⏳ {partie.temps} s · réponse définitive · le plus rapide des bonnes réponses gagne +{BQ_BONUS_RAPIDE} pt")
+    vue = BQView(partie, theme)
+    msg = await partie.channel.send(embed=emb, view=vue)
+    vue.t0 = time.monotonic()
+    try:
+        await asyncio.wait_for(vue.tous.wait(), partie.temps)
+    except asyncio.TimeoutError:
+        pass
+    vue.ferme = True
+    for c in vue.children:
+        c.disabled = True
+    try:
+        await msg.edit(view=vue)
+    except Exception:
+        pass
+    return dict(vue.reponses)
+
+
+async def bq_arreter(partie, texte="⏹ Burger Quiz arrêté."):
+    BQ_PARTIES.pop(partie.channel.id, None)
+    bq_oublier(partie.channel.id)
+    await partie.channel.send(texte)
+
+
+async def bq_derouler(partie):
+    ch = partie.channel
+    noms = {m.id: m.display_name for m in partie.joueurs}
+    medailles = {1: "🥇", 2: "🥈", 3: "🥉"}
+    while partie.i < len(partie.questions):
+        t, idx = partie.questions[partie.i]
+        theme = BQ_THEMES[t]
+        nom, bonne = theme["items"][idx]
+        reponses = await bq_poser_question(partie, theme, nom)
+        gains, rapide = bq_points(reponses, bonne)
+        for uid, g_ in gains.items():
+            partie.scores[uid] = partie.scores.get(uid, 0) + g_
+        libs = {c: l for c, l, _ in theme["choix"]}
+        libelle = libs.get(bonne, bonne)
+        justes = [uid for uid in sorted(gains, key=lambda u: reponses[u][1])]
+        faux = [uid for uid in reponses if uid not in gains]
+        absents = [m.id for m in partie.joueurs if m.id not in reponses]
+        lignes = [f"✅ La réponse était **{libelle}** ({nom})."]
+        for uid in justes:
+            lignes.append(f"• **{noms[uid]}** ✅ {reponses[uid][1]:.1f} s" + (f" ⚡ **+{BQ_BONUS_RAPIDE}** (le plus rapide)" if uid == rapide else ""))
+        for uid in faux:
+            lignes.append(f"• {noms[uid]} ❌ ({libs.get(reponses[uid][0], '?')})")
+        if absents:
+            lignes.append("• " + ", ".join(noms[u] for u in absents) + " : pas de réponse ⏰")
+        prov = bq_classement(partie.scores)
+        lignes.append("\n🏆 " + " · ".join(f"{noms[u]} **{p}**" for u, p, _ in prov))
+        partie.i += 1
+        partie.sauver()
+        await ch.send("\n".join(lignes))
+        if partie.i < len(partie.questions):
+            await asyncio.sleep(4)
+    fin = bq_classement(partie.scores)
+    lignes = [f"{medailles.get(r, '▫️')} **{noms[u]}** — **{p}** pt{'s' if p > 1 else ''}" for u, p, r in fin]
+    tete = [r for _, _, r in fin].count(1)
+    await ch.send(embed=discord.Embed(title="🍔 Burger Quiz — classement final", color=discord.Color.gold(),
+                                      description="\n".join(lignes) + ("\n\n🤝 Égalité en tête !" if tete > 1 else f"\n\n👑 **{noms[fin[0][0]]}** remporte le Burger Quiz !")))
+    BQ_PARTIES.pop(ch.id, None)
+    bq_oublier(ch.id)
+
+
+async def bq_executer(partie):
+    try:
+        await bq_derouler(partie)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : si le bot redémarre, la partie reprend)
+        if str(partie.channel.id) not in bq_charger_tout():
+            BQ_PARTIES.pop(partie.channel.id, None)
+        parties_en_cours.discard(partie.channel.id)
+        parties_taches.pop(partie.channel.id, None)
+
+
+_bq_reprise_faite = False
+
+
+async def bq_reprendre(bot_instance):
+    """Au démarrage : relance les Burger Quiz qui étaient en cours (la question en cours est reposée)."""
+    global _bq_reprise_faite
+    if _bq_reprise_faite:
+        return
+    _bq_reprise_faite = True
+    for cid, d in list(bq_charger_tout().items()):
+        try:
+            channel = bot_instance.get_channel(int(cid)) or await bot_instance.fetch_channel(int(cid))
+            joueurs = []
+            for uid in d["joueurs"]:
+                mb = channel.guild.get_member(uid) or await channel.guild.fetch_member(uid)
+                joueurs.append(mb)
+            partie = BQPartie.depuis_dict(channel, joueurs, d)
+        except Exception as e:
+            print(f"⚠️ Burger Quiz non repris (salon {cid}) : {e}")
+            bq_oublier(int(cid))
+            continue
+        if channel.id in parties_en_cours:
+            continue
+        parties_en_cours.add(channel.id)
+        BQ_PARTIES[channel.id] = partie
+        try:
+            await channel.send("♻️ **Le bot a redémarré : le Burger Quiz reprend à la question en cours.**\n" + " ".join(j.mention for j in joueurs))
+        except discord.HTTPException:
+            pass
+        parties_taches[channel.id] = (asyncio.create_task(bq_executer(partie)), d["lanceur"])
+        print(f"♻️ Burger Quiz repris dans le salon {cid}")
+
+
+@bot.tree.command(name="burgerquiz", description="🍔 Burger Quiz foot : joueur/entraîneur, Ligue 1/2, Falcao/Higuaín (3 thèmes mélangés)")
+@app_commands.guild_only()
+@app_commands.describe(role="(Optionnel) rôle dont tu pourras ajouter les membres d'un clic",
+                       par_theme=f"Questions par thème (défaut : {BQ_PAR_THEME})",
+                       temps=f"Secondes pour répondre à chaque question (défaut : {BQ_TEMPS})")
+async def slash_burgerquiz(interaction: discord.Interaction, role: discord.Role = None,
+                           par_theme: app_commands.Range[int, 1, 15] = BQ_PAR_THEME,
+                           temps: app_commands.Range[int, 5, 60] = BQ_TEMPS):
+    role_membres = [m for m in (role.members if role else []) if not m.bot]
+    if not await reserver_salon(interaction):
+        return
+    channel = interaction.channel
+    try:
+        joueurs = await jeu_choisir_joueurs(interaction, "🍔 **Burger Quiz** — qui joue ?", [], role_membres, 2, None)
+        if joueurs is None:
+            return
+        partie = BQPartie(channel, joueurs, interaction.user.id, temps, bq_tirer_questions(par_theme))
+        BQ_PARTIES[channel.id] = partie
+        partie.sauver()
+        await channel.send(
+            "🍔 **BURGER QUIZ FOOT** 🍔\n"
+            f"Joueurs : {' · '.join(j.mention for j in joueurs)}\n"
+            f"• **{len(partie.questions)} questions**, 3 thèmes **mélangés** : *joueur / entraîneur / les 2*, *Ligue 1 / Ligue 2 / les 2*, *« j'ai joué avec Falcao et Higuaín »*.\n"
+            f"• Chaque question : **3 boutons**, **{temps} s**. Ta 1re réponse est **définitive** et secrète jusqu'à la fin.\n"
+            f"• **+1 point** par bonne réponse, et **+{BQ_BONUS_RAPIDE} point** pour le plus rapide des bonnes réponses.\n"
+            "C'est parti ! 🔥", allowed_mentions=discord.AllowedMentions(users=True))
+        await asyncio.sleep(3)
+        await bq_derouler(partie)
+    finally:
+        # (la sauvegarde n'est PAS effacée ici : si le bot redémarre, la partie reprend)
+        if str(channel.id) not in bq_charger_tout():
+            BQ_PARTIES.pop(channel.id, None)
+        parties_en_cours.discard(channel.id)
+        parties_taches.pop(channel.id, None)
 
 
 # ==========================================================
